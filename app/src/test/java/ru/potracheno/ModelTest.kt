@@ -1,0 +1,85 @@
+package ru.potracheno
+
+import androidx.compose.ui.graphics.luminance
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.test.*
+import org.junit.*
+import org.junit.Assert.*
+import ru.potracheno.adapter.`in`.JournalModel
+import ru.potracheno.adapter.`in`.ink
+import ru.potracheno.adapter.`in`.rubles
+import ru.potracheno.expenses.application.*
+import ru.potracheno.expenses.domain.*
+import ru.potracheno.tags.domain.TagColor
+import java.time.*
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ModelTest {
+    private val dispatcher = StandardTestDispatcher()
+    private val day = LocalDate.of(2025, 7, 3)
+    private var writes = 0
+    private val service = object : Expenses {
+        override fun today() = day
+        override fun journal(month: YearMonth) = flowOf(Journal(emptyList()))
+        override suspend fun delete(id: ExpenseId) = Unit
+        override suspend fun save(draft: Draft) {
+            writes++
+            delay(10)
+            check(writes > 1)
+        }
+        override fun search(query: String) = flow {
+            delay(if (query == "Ч") 100 else 10)
+            emit(listOf(Expense(ExpenseId(), query, Money(1), day, emptySet(), Instant.EPOCH, Instant.EPOCH)))
+        }
+    }
+
+    @Before fun setup() { Dispatchers.setMain(dispatcher) }
+    @After fun reset() { Dispatchers.resetMain() }
+
+    @Test fun failedWriteKeepsDraftAndIgnoresDoubleTap() = runTest(dispatcher) {
+        val model = JournalModel(service)
+        model.open()
+        val state = model.form.value!!
+        val draft = state.draft.copy(amount = "123", name = "Книга")
+        model.change(state.copy(draft = draft))
+        model.submit()
+        model.submit()
+        model.dismiss()
+        advanceUntilIdle()
+        assertEquals(1, writes)
+        assertEquals(draft, model.form.value!!.draft)
+        assertNotNull(model.form.value!!.error)
+        model.submit()
+        advanceUntilIdle()
+        assertNull(model.form.value)
+        assertEquals(2, writes)
+    }
+
+    @Test fun staleMatchesCannotReplaceCurrentResults() = runTest(dispatcher) {
+        val model = JournalModel(service)
+        model.open()
+        model.name("Ч")
+        runCurrent()
+        model.name("Чай")
+        advanceUntilIdle()
+        assertEquals("Чай", model.suggestions.value.single().name)
+        model.name("Ч")
+        assertTrue(model.suggestions.value.isEmpty())
+        model.dismiss()
+        advanceUntilIdle()
+        assertTrue(model.suggestions.value.isEmpty())
+    }
+
+    @Test fun paletteAndAmounts() {
+        for (color in TagColor.entries) for (dark in listOf(false, true)) {
+            val ink = color.ink(dark)
+            val a = ink.background.luminance()
+            val b = ink.text.luminance()
+            assertTrue("$color $dark", (maxOf(a, b) + 0.05f) / (minOf(a, b) + 0.05f) >= 4.5f)
+        }
+        assertEquals("1 250,50", 125050.toBigInteger().rubles())
+        assertEquals("391", 39100.toBigInteger().rubles())
+        assertEquals("0", 0.toBigInteger().rubles())
+    }
+}
