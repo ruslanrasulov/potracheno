@@ -88,12 +88,21 @@ class RoomExpenses @Inject constructor(private val db: JournalDatabase) : Expens
 class RoomCategories @Inject constructor(private val db: JournalDatabase) : CategoryStore {
     private val dao = db.dao()
 
+    override fun samples() = dao.samples().map { it.map(::Rgb) }
+    override suspend fun addSample(color: Rgb) = dao.addSample(SampleRow(color.value))
+    override suspend fun removeSample(color: Rgb) = dao.removeSample(color.value)
+
     override fun observe() = dao.categories().map { rows ->
-        rows.map { Category(CategoryId(UUID.fromString(it.id)), it.name, CategoryColor.valueOf(it.color)) }
+        rows.map {
+            val color = if (it.color.startsWith("#")) Rgb(it.color.drop(1).toInt(16))
+                else CategoryColor.valueOf(it.color)
+            Category(CategoryId(UUID.fromString(it.id)), it.name, color, it.iconKey?.let(IconKey::valueOf))
+        }
     }
 
     override suspend fun put(category: Category, creating: Boolean) {
-        val row = CategoryRow(category.id.value.toString(), category.name, category.name.nameKey(), category.color.name)
+        val row = CategoryRow(category.id.value.toString(), category.name, category.name.nameKey(), category.color.name,
+            category.icon?.name)
         try {
             db.withTransaction {
                 if (creating) dao.insertCategory(row) else {

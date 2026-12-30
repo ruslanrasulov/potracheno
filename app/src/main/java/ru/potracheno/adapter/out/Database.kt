@@ -23,6 +23,7 @@ data class CategoryRow(
     val name: String,
     val activeName: String?,
     val color: String,
+    val iconKey: String? = null,
     val deletedAt: Long? = null
 )
 
@@ -44,8 +45,28 @@ data class Purchase(
     ) val categories: List<CategoryRow>
 )
 
+@Entity(tableName = "sample", indices = [Index("rgb", unique = true)])
+data class SampleRow(val rgb: Int, @PrimaryKey(autoGenerate = true) val position: Long = 0)
+
+val migration2To3 = object : androidx.room.migration.Migration(2, 3) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE category ADD COLUMN iconKey TEXT")
+        db.execSQL("CREATE TABLE sample (rgb INTEGER NOT NULL, position INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL)")
+        db.execSQL("CREATE UNIQUE INDEX index_sample_rgb ON sample (rgb)")
+    }
+}
+
 @Dao
 interface JournalDao {
+    @Query("SELECT rgb FROM sample ORDER BY position")
+    fun samples(): Flow<List<Int>>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun addSample(sample: SampleRow)
+
+    @Query("DELETE FROM sample WHERE rgb = :rgb")
+    suspend fun removeSample(rgb: Int)
+
     @Transaction
     @Query("""SELECT e.* FROM expense e WHERE e.deletedAt IS NOT NULL
         AND (instr(e.nameKey, :text) > 0 OR e.kopecks = :exact)
@@ -117,7 +138,7 @@ interface JournalDao {
     suspend fun deleteCategory(id: String, at: Long)
 }
 
-@Database(entities = [ExpenseRow::class, CategoryRow::class, Link::class], version = 2, exportSchema = true)
+@Database(entities = [ExpenseRow::class, CategoryRow::class, Link::class, SampleRow::class], version = 3, exportSchema = true)
 abstract class JournalDatabase : RoomDatabase() {
     abstract fun dao(): JournalDao
 }

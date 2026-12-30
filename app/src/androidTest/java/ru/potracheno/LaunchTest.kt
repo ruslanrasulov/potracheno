@@ -30,6 +30,7 @@ class LaunchTest {
 
     @Test fun Два_раздела_и_кнопка_добавления() {
         step("Дано приложение открывает текущий месяц") {
+            ui.waitUntil(5000) { ui.onAllNodesWithContentDescription("Потрачено").fetchSemanticsNodes().isEmpty() }
             val format = DateTimeFormatter.ofPattern("LLLL uuuu", Locale.forLanguageTag("ru"))
             visible(YearMonth.now().format(format).replaceFirstChar { it.uppercase() })
             visible("Расходы")

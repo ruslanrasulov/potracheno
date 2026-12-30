@@ -6,6 +6,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
 import androidx.compose.foundation.layout.Box
+import ru.potracheno.app.LaunchScene
+import ru.potracheno.app.SceneTimer
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -57,6 +59,10 @@ class NotebookTest {
     private var haptics = 0
     private var inset by mutableIntStateOf(0)
     private var wide by mutableStateOf(false)
+    private var showScene = false
+    private var rotation by mutableIntStateOf(0)
+    private var large by mutableStateOf(false)
+    private val timer = SceneTimer { ui.mainClock.currentTime }
     private var night by mutableStateOf(false)
 
     @Before fun prepare() {
@@ -103,12 +109,15 @@ class NotebookTest {
                 }
                 CompositionLocalProvider(androidx.compose.ui.platform.LocalConfiguration provides config,
                     LocalHapticFeedback provides feedback,
-                    LocalDensity provides if (wide) Density(0.65f) else LocalDensity.current) {
+                    LocalDensity provides if (wide) Density(0.65f) else if (large) Density(LocalDensity.current.density, 1.4f) else LocalDensity.current) {
                     Box(Modifier.layout { measurable, constraints ->
                         val width = constraints.maxWidth - inset
                         val child = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
                         layout(constraints.maxWidth, child.height) { child.place(0, 0) }
-                    }) { Notebook(model, directory) }
+                    }) {
+                        Notebook(model, directory)
+                        key(rotation) { LaunchScene(timer, showScene) }
+                    }
                 }
             }
         }
@@ -207,6 +216,141 @@ class NotebookTest {
             if (abort) cancel() else up()
         }
         ui.waitForIdle()
+    }
+
+    private fun scene() = ui.onNodeWithContentDescription("Потрачено")
+    private fun startScene() {
+        Дано("12 июля, локальная сцена и холодный запуск") {
+            today(july.withDayOfMonth(12))
+            showScene = true
+        }
+        ui.mainClock.autoAdvance = false
+        scene().assertIsDisplayed()
+    }
+
+    @Test fun Автоматическое_открытие_журнала() {
+        startScene()
+        Когда("прошла часть времени и пересоздан слой при повороте") {
+            ui.mainClock.advanceTimeBy(300)
+            ui.runOnUiThread { rotation++ }
+            ui.mainClock.advanceTimeBy(300)
+        }
+        Тогда("заставка заканчивается по исходному таймеру, виден июль") {
+            scene().assertIsDisplayed()
+            val remaining = timer.remaining()
+            assertTrue(remaining in 1..900)
+            ui.mainClock.advanceTimeBy(remaining + 48)
+            ui.mainClock.autoAdvance = true
+            scene().assertDoesNotExist()
+            see("Июль 2025")
+        }
+    }
+
+    @Test fun Пропуск_без_сквозного_нажатия() {
+        startScene()
+        Когда("через 300 мс касаюсь места кнопки добавления") {
+            ui.mainClock.advanceTimeBy(300)
+            val point = bounds("add").center
+            scene().performTouchInput { click(point) }
+            ui.mainClock.advanceTimeBy(48)
+        }
+        Тогда("сразу и через две секунды журнал без открытой формы") {
+            scene().assertDoesNotExist()
+            ui.onNodeWithTag("amount").assertDoesNotExist()
+            ui.mainClock.advanceTimeBy(2000)
+            ui.mainClock.autoAdvance = true
+            scene().assertDoesNotExist()
+            ui.onNodeWithTag("amount").assertDoesNotExist()
+        }
+    }
+
+    @Test fun Возврат_в_приложение() {
+        startScene()
+        Когда("после пропуска открыт июнь, приложение свёрнуто и возвращено") {
+            scene().performClick()
+            ui.mainClock.autoAdvance = true
+            icon("Предыдущий месяц")
+            see("Июнь 2025")
+            ui.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
+            ui.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+            ui.runOnIdle { rotation++ }
+        }
+        Тогда("июнь доступен без заставки") {
+            scene().assertDoesNotExist()
+            see("Июнь 2025")
+        }
+    }
+
+    private fun bounds(tag: String) = ui.onNodeWithTag(tag, true).fetchSemanticsNode().boundsInRoot
+
+    private fun checkPanel() {
+        val add = bounds("add")
+        val bar = bounds("panel")
+        assertEquals(bar.center.x, add.center.x, 1f)
+        assertTrue(add.top < bar.top)
+        assertTrue(position("Расходы").right < add.left)
+        assertTrue(ui.onAllNodesWithText("Категории", true).fetchSemanticsNodes().last().boundsInRoot.left > add.right)
+    }
+
+    @Test fun Панель_в_двух_темах() {
+        Дано("длинный журнал в светлой теме") { repeat(20) { buy("Товар $it", "10") } }
+        Когда("прокручиваю журнал до конца") {
+            ui.onNodeWithTag("journal").performScrollToIndex(20)
+        }
+        Тогда("последний расход выше плюса") {
+            checkPanel()
+            assertTrue(position("Товар 19").bottom <= bounds("add").top)
+        }
+        Когда("в категориях включена тёмная тема") {
+            click("Категории")
+            ui.runOnIdle { night = true }
+        }
+        Тогда("кнопка по центру и выше панели, в архиве обе скрыты") {
+            checkPanel()
+            click("Расходы")
+            archive()
+            ui.onNodeWithTag("panel").assertDoesNotExist()
+            ui.onNodeWithTag("add").assertDoesNotExist()
+        }
+    }
+
+    @Test fun Общая_граница_меток() {
+        val lamp = "Настольная лампа для работы"
+        Дано("чай и лампа с разными суммами") {
+            buy("Чай", "50", july.withDayOfMonth(12), setOf(category("Еда")))
+            buy(lamp, "12500", july.withDayOfMonth(11), setOf(category("Дом")))
+            buy("Сейф", "123456789012", july.withDayOfMonth(11), setOf(category("Охрана")))
+        }
+        fun checkRows() {
+            val first = bounds("ribbon-Чай")
+            val second = bounds("ribbon-$lamp")
+            assertEquals(first.left, second.left, 1f)
+            assertEquals(first.top, position("Чай").top, 1f)
+            assertEquals(second.top, position(lamp).top, 1f)
+            assertTrue(position(lamp).height > position("Чай").height)
+        }
+        Когда("открыт июль") { see(lamp) }
+        Тогда("метки по верху у общей границы, широкая сумма ниже") {
+            checkRows()
+            assertTrue(position("123 456 789 012 ₽").top >= position("Сейф").bottom)
+        }
+        Когда("окно уже и шрифт крупнее") { ui.runOnIdle { inset = 24; large = true } }
+        Тогда("граница сохраняется") { checkRows() }
+    }
+
+    @Test fun Перестановка_строк_разной_высоты() {
+        val name = "Продукты на выходные"
+        Дано("Чай и длинное название") { buy("Чай", "50"); buy(name, "950") }
+        Когда("вторая строка перенесена наверх и журнал открыт заново") {
+            drag(name, "Чай")
+            order(name, "Чай")
+            restart()
+        }
+        Тогда("строки не перекрываются, итог прежний") {
+            order(name, "Чай")
+            assertTrue(position(name).bottom <= position("Чай").top)
+            day("2025-07-03", "1 000")
+        }
     }
 
     @Test fun Перестановка_и_перезапуск() {
@@ -685,6 +829,56 @@ class NotebookTest {
         Тогда("за день и месяц 55") { amount("55"); day("2025-07-03", "55") }
     }
 
+    @Test fun Корзина_следует_за_пальцем() {
+        Дано("Чай за 50 рублей") { buy("Чай", "50") }
+        val row = ui.onNodeWithText("Чай")
+        val button = ui.onNodeWithTag("delete-button", true)
+        val bin = ui.onNodeWithTag("delete-icon", true)
+        fun movement(dx: Int) {
+            row.performTouchInput { moveBy(Offset(dx.dp.toPx(), 0f), 50) }
+            ui.waitForIdle()
+        }
+        fun checkPosition(): Float {
+            val red = button.getUnclippedBoundsInRoot()
+            val icon = bin.getUnclippedBoundsInRoot()
+            assertEquals(56f, (red.right - red.left).value, 1f)
+            assertEquals(red.left.value + 28f, icon.left.value + (icon.right - icon.left).value / 2f, 1f)
+            assertEquals(red.left.value, row.getUnclippedBoundsInRoot().right.value, 1f)
+            return red.left.value
+        }
+        Когда("держу строку при частично открытой кнопке") {
+            row.performTouchInput { down(center) }
+            movement(-36)
+        }
+        Тогда("корзина видна и движется вместе с красной кнопкой до отпускания") {
+            val start = checkPosition()
+            val visibleWidth = bounds("delete-button").width
+            assertTrue(bounds("delete-icon").width > 0f)
+            movement(-18)
+            assertEquals(start - 18, checkPosition(), 1f)
+            assertTrue(bounds("delete-button").width > visibleWidth)
+            movement(28)
+            assertEquals(start + 10, checkPosition(), 1f)
+            row.performTouchInput { up() }
+            waitFor(hasTestTag("delete-button"), 0)
+            amount("50")
+            see("Чай")
+        }
+        Когда("полностью выдвигаю кнопку и отпускаю") {
+            row.performTouchInput { down(center) }
+            movement(-85)
+            val before = checkPosition()
+            row.performTouchInput { up() }
+            waitFor(trash, 1)
+            assertEquals(before, checkPosition(), 1f)
+        }
+        Тогда("только отдельное нажатие удаляет запись") {
+            amount("50"); see("Чай")
+            button.performTouchInput { click() }
+            absent("Чай"); amount("0")
+        }
+    }
+
     @Test fun Отмена_и_подтверждение_удаления() {
         Дано("редактор Чая закрыт без удаления") { buy("Чай", "30") }
         Когда("короткое нажатие") { click("Чай") }
@@ -855,6 +1049,351 @@ class NotebookTest {
             ui.onNodeWithText("Не удалось записать. Повторите попытку").assertIsDisplayed()
             amount("0")
             checkEditableDraft()
+        }
+    }
+
+    private fun newCategory(name: String) {
+        click("Категории")
+        icon("Добавить")
+        input("category-name", name)
+    }
+
+    private fun pickCup() {
+        click("Выбрать иконку")
+        input("icon-query", "кофе")
+        icon("Чашка")
+        waitFor(hasTestTag("category-name"))
+    }
+
+    private fun saveColor(hex: String) {
+        input("hex", hex)
+        click("Сохранить цвет")
+        waitFor(hasTestTag("category-name"))
+        waitFor(hasContentDescription(hex))
+    }
+
+    private fun preview(color: String, cup: Boolean = false) {
+        waitFor(hasTestTag("swatch-$color") and hasAnyAncestor(hasTestTag("preview")))
+        waitFor(hasContentDescription("Чашка") and hasAnyAncestor(hasTestTag("preview")), if (cup) 1 else 0)
+    }
+
+    @Test fun Открытие_категории_после_обновления() {
+        Дано("зелёная Еда без значка") { category("Еда") }
+        Когда("открыта строка справочника") { click("Категории"); click("Еда") }
+        Тогда("исходный вид, изменение только в черновике") {
+            preview("GREEN")
+            ui.onNodeWithTag("category-name").assertTextContains("Еда")
+            icon("Синий")
+            preview("BLUE")
+            icon("Закрыть")
+            waitFor(hasTestTag("category-name"), 0)
+            waitFor(hasTestTag("swatch-GREEN"))
+        }
+    }
+
+    @Test fun Поиск_и_выбор_чашки() {
+        Дано("пустой справочник")
+        Когда("для Кофе выбрана чашка по запросу кофе") { newCategory("Кофе"); pickCup() }
+        Тогда("зелёный предпросмотр без записи в базу") {
+            preview("GREEN", true)
+            assertTrue(runBlocking { categories.all().first().isEmpty() })
+        }
+        Когда("подтверждено добавление") { click("Добавить"); waitFor(hasTestTag("category-name"), 0) }
+        Тогда("в справочнике одна строка с чашкой") {
+            see("Кофе")
+            waitFor(hasContentDescription("Чашка"), 1)
+            waitFor(hasTestTag("swatch-GREEN"))
+        }
+    }
+
+    @Test fun Просмотр_библиотеки_и_возврат() {
+        Дано("справочник пуст")
+        Когда("после выбора чашки листаю библиотеку и ищу яяяя") {
+            newCategory("Кофе")
+            pickCup()
+            click("Выбрать иконку")
+            ui.onNodeWithText("Услуги и прочее").performScrollTo().assertIsDisplayed()
+            input("icon-query", "яяяя")
+        }
+        Тогда("пустой результат, очистка восстанавливает группы, возврат сохраняет чашку") {
+            see("Ничего не найдено")
+            icon("Очистить поиск")
+            groups.keys.forEach { see(it) }
+            icon("Назад")
+            preview("GREEN", true)
+            ui.onNodeWithTag("category-name").assertTextContains("Кофе")
+        }
+    }
+
+    @Test fun Смена_иконки_без_потери_связей() {
+        Дано("две покупки Латте") {
+            val ids = setOf(category("Кофе"))
+            repeat(2) { buy("Латте", "100", ids = ids) }
+        }
+        Когда("выбраны чашка и розовый цвет") {
+            click("Категории"); click("Кофе"); pickCup()
+            icon("Добавить цвет"); saveColor("#FFB4A2")
+            click("Сохранить"); waitFor(hasTestTag("category-name"), 0); click("Расходы")
+        }
+        Тогда("суммы и связи сохранены, метки и подсказка обновлены") {
+            amount("200")
+            waitFor(hasTestTag("label-#FFB4A2-false"), 2)
+            waitFor(hasContentDescription("Чашка"), 2)
+            newExpense("Ла", "200")
+            suggestion("Кофе")
+            waitFor(hasContentDescription("Чашка") and hasAnyAncestor(hasTestTag("suggestions")))
+            icon("Закрыть")
+        }
+        Когда("снята иконка") {
+            click("Категории"); click("Кофе"); click("Без иконки")
+            click("Сохранить"); waitFor(hasTestTag("category-name"), 0); click("Расходы")
+        }
+        Тогда("остался цвет и имя") {
+            waitFor(hasTestTag("label-#FFB4A2-false") and hasText("Кофе"), 2)
+            waitFor(hasContentDescription("Чашка"), 0)
+        }
+    }
+
+    @Test fun Сохранение_и_повторное_использование_оттенка() {
+        Дано("чистая палитра")
+        Когда("в черновике с чашкой меняю оттенок и яркость") {
+            newCategory("Кофе"); pickCup(); icon("Добавить цвет")
+            waitFor(hasTestTag("hex"))
+            fun hex() = ui.onNodeWithTag("hex").fetchSemanticsNode().config[SemanticsProperties.EditableText].text
+            val start = hex()
+            ui.onNodeWithTag("hue").performTouchInput { click(centerRight - Offset(30f, 0f)) }
+            val changed = hex()
+            assertNotEquals(start, changed)
+            ui.onNodeWithTag("gradient").performTouchInput { swipe(topLeft + Offset(5f, 5f), center) }
+            assertNotEquals(changed, hex())
+            preview(hex(), true)
+            saveColor("#FFB4A2")
+        }
+        Тогда("оттенок выбран для чашки") {
+            preview("#FFB4A2", true)
+            ui.onNodeWithContentDescription("#FFB4A2").assertIsSelected()
+        }
+        Когда("закрываю без добавления, перезапускаю и создаю Кафе") {
+            icon("Закрыть")
+            restart()
+            newCategory("Кафе")
+            waitFor(hasContentDescription("#FFB4A2"))
+            icon("#FFB4A2")
+            click("Добавить")
+            waitFor(hasTestTag("category-name"), 0)
+        }
+        Тогда("цвет использован повторно, Кофе не появилась") {
+            see("Кафе"); absent("Кофе"); waitFor(hasTestTag("swatch-#FFB4A2"))
+        }
+    }
+
+    @Test fun Ошибка_и_отмена_выбора_цвета() {
+        Дано("синий Дом") { category("Дом", CategoryColor.BLUE) }
+        Когда("введён неверный код") {
+            click("Категории"); click("Дом"); icon("Добавить цвет"); input("hex", "#12ZZ")
+        }
+        Тогда("ошибка блокирует сохранение, назад оставляет синий") {
+            see("Введите цвет в формате #RRGGBB")
+            ui.onNodeWithText("Сохранить цвет").assertIsNotEnabled()
+            icon("Назад"); preview("BLUE")
+            assertTrue(runBlocking { categories.samples().first().isEmpty() })
+        }
+    }
+
+    @Test fun Контраст_в_обеих_темах() {
+        Дано("Ночь и Снег с иконками") {
+            categories.save(null, "Ночь", Rgb(0), IconKey.HOME)
+            categories.save(null, "Снег", Rgb(0xffffff), IconKey.HOME)
+        }
+        Когда("выбраны оба цвета") { newExpense("Покупка", "1"); formClick("Ночь"); formClick("Снег") }
+        Тогда("коды, отметки и значки сохранены в обеих темах") {
+            for (dark in listOf(false, true)) {
+                ui.runOnIdle { night = dark }
+                waitFor(hasTestTag("label-#000000-$dark"))
+                waitFor(hasTestTag("label-#FFFFFF-$dark"))
+                waitFor(hasContentDescription("Выбрано"), 2)
+                waitFor(hasContentDescription("Дом"), 2)
+            }
+        }
+    }
+
+    @Test fun Горизонтальная_прокрутка_Моих_цветов() {
+        Дано("20 образцов") { repeat(20) { categories.addSample(Rgb(it)) } }
+        Когда("открыта лента") { newCategory("Дом"); waitFor(hasContentDescription("#000000")) }
+        val plus = ui.onNodeWithContentDescription("Добавить цвет")
+        val list = ui.onNodeWithTag("samples")
+        list.performScrollTo()
+        val origin = plus.fetchSemanticsNode().boundsInRoot
+        val height = bounds("samples").height
+        Тогда("прокрутка туда и обратно не меняет положение плюса") {
+            list.performTouchInput { swipeLeft() }
+            list.performScrollToIndex(19)
+            ui.onNodeWithContentDescription("#000013").assertIsDisplayed()
+            assertEquals(origin, plus.fetchSemanticsNode().boundsInRoot)
+            list.performTouchInput { swipeRight() }
+            list.performScrollToIndex(0)
+            ui.onNodeWithContentDescription("#000000").assertIsDisplayed()
+        }
+        Когда("из начала добавлен новый цвет") { icon("Добавить цвет"); saveColor("#A7B8C9") }
+        Тогда("новый цвет виден с галочкой без прокрутки, высота сохранена") {
+            val added = ui.onNodeWithContentDescription("#A7B8C9")
+            ui.waitUntil(5000) { added.isDisplayed() }
+            added.assertIsSelected()
+            cross("#A7B8C9").assertIsDisplayed()
+            assertEquals(height, bounds("samples").height, 1f)
+            assertEquals(origin.left, plus.fetchSemanticsNode().boundsInRoot.left, 1f)
+        }
+    }
+
+    private fun cross(hex: String) = ui.onNodeWithTag("remove-$hex", true)
+
+    @Test fun Выбор_и_прокрутка_рядом_с_крестиком() {
+        Дано("двадцать образцов, выбран первый") {
+            repeat(20) { categories.addSample(Rgb(it)) }
+            categories.save(null, "Кофе", Rgb(0))
+        }
+        Когда("провожу по ленте от крестика, затем касаюсь центра другого образца") {
+            click("Категории"); click("Кофе")
+            waitFor(hasTestTag("remove-#000002"))
+            val list = ui.onNodeWithTag("samples")
+            list.performScrollTo()
+            ui.onNodeWithContentDescription("#000000").assertIsSelected()
+            cross("#000002").performTouchInput { swipe(center, center - Offset(110.dp.toPx(), 0f)) }
+            ui.waitForIdle()
+            ui.onNodeWithContentDescription("#000000").assertIsNotDisplayed()
+            list.performScrollToIndex(2)
+            ui.onNodeWithContentDescription("#000003").performTouchInput { click(center) }
+        }
+        Тогда("выбран другой образец, все цвета на месте, крестики только в ленте") {
+            preview("#000003")
+            ui.onNodeWithContentDescription("#000003").assertIsSelected()
+            assertEquals(20, runBlocking { categories.samples().first().size })
+            val remove = hasContentDescription("Удалить образец #", substring = true)
+            ui.onAllNodes(remove and !hasAnyAncestor(hasTestTag("samples")), true).assertCountEquals(0)
+            val check = ui.onNode(hasContentDescription("Выбрано") and hasAnyAncestor(hasTestTag("samples")), true)
+            val mark = check.fetchSemanticsNode().boundsInRoot
+            val tile = ui.onNodeWithContentDescription("#000003").fetchSemanticsNode().boundsInRoot
+            assertEquals(tile.center, mark.center)
+            assertTrue(mark.center.y > bounds("remove-#000003").bottom)
+        }
+        Когда("нажимаю крестик соседнего образца") {
+            cross("#000002").performTouchInput { click() }
+            waitFor(hasTestTag("remove-#000002"), 0)
+        }
+        Тогда("только соседний образец исчез, выбор остался") {
+            preview("#000003")
+            ui.onNodeWithContentDescription("#000003").assertIsSelected()
+            assertEquals((0..19).filter { it != 2 }.map(::Rgb), runBlocking { categories.samples().first() })
+        }
+    }
+
+    @Test fun Удаление_образца() {
+        val pink = Rgb(0xffb4a2)
+        Дано("две категории с общим образцом") {
+            categories.addSample(pink)
+            for (name in listOf("Кофе", "Кафе")) categories.save(null, name, pink)
+        }
+        Когда("после повторного открытия нажимаю крестик доступного диктору образца") {
+            click("Категории"); click("Кофе"); icon("Закрыть")
+            waitFor(hasTestTag("category-name"), 0)
+            click("Кофе")
+            waitFor(hasContentDescription(pink.name))
+            val node = ui.onNodeWithContentDescription(pink.name)
+            assertTrue(node.fetchSemanticsNode().config[SemanticsActions.CustomActions].any { it.label == "Удалить образец" })
+            ui.waitUntil(5000) {
+                ui.onNodeWithTag("samples").performScrollTo()
+                node.isDisplayed()
+            }
+            cross(pink.name).assertContentDescriptionEquals("Удалить образец ${pink.name}")
+                .performTouchInput { click() }
+            waitFor(hasContentDescription(pink.name), 0)
+            preview(pink.name)
+            absent("Подтвердите удаление")
+            absent("Отменить")
+            restart()
+        }
+        Тогда("образца нет, цвета обеих категорий сохранены") {
+            click("Категории")
+            waitFor(hasTestTag("swatch-#FFB4A2"), 2)
+            click("Кафе"); preview(pink.name)
+            waitFor(hasContentDescription(pink.name), 0)
+        }
+    }
+
+    private fun page(number: Int, count: Int) {
+        val pages = ui.onNodeWithTag("pages")
+        pages.performScrollTo()
+        pages.performTouchInput { swipeLeft() }
+        waitFor(hasTestTag("page-$number-$count"))
+        ui.waitForIdle()
+    }
+
+    @Test fun Граница_первой_страницы() {
+        Дано("шесть категорий") { repeat(6) { category("Раздел $it") } }
+        Когда("из Тетради добавлена седьмая категория с книгой") {
+            newExpense("Тетрадь", "80")
+            ui.onNodeWithTag("page-1-1").assertDoesNotExist()
+            click("+ Категория")
+            input("category-name", "Учёба")
+            click("Выбрать иконку")
+            input("icon-query", "книга")
+            icon("Книга")
+            click("Добавить")
+        }
+        Тогда("видна отмеченная Учёба на второй странице и прежний ввод") {
+            waitFor(hasTestTag("page-2-2"))
+            ui.waitUntil(5000) { ui.onNodeWithText("Учёба").isDisplayed() }
+            ui.onNodeWithText("Учёба").assertIsSelected()
+            ui.onNodeWithTag("amount").assertTextContains("80")
+            ui.onNodeWithTag("name").assertTextContains("Тетрадь")
+        }
+    }
+
+    @Test fun Выбор_на_разных_страницах_с_клавиатурой() {
+        Дано("40 категорий, включая Еду и Отдых") {
+            category("Еда")
+            repeat(38) { category("Метка $it") }
+            category("Отдых")
+        }
+        Когда("ввожу Пиццу, отмечаю первую категорию и листаю до седьмой страницы") {
+            newExpense("Пицца", "450")
+            ui.onNodeWithTag("name").performClick()
+            formClick("Еда")
+            for (p in 2..7) page(p, 7)
+        }
+        Тогда("на последней странице четыре плитки, фокус и кнопка сохранения доступны") {
+            ui.onAllNodes(isSelectable() and hasAnyAncestor(hasTestTag("pages"))).assertCountEquals(4)
+            ui.onNodeWithTag("name").assertIsFocused()
+            ui.onNodeWithText("Добавить").assertIsDisplayed()
+            formClick("Отдых")
+            ui.onNodeWithTag("pages").performScrollToIndex(0)
+            waitFor(hasTestTag("page-1-7"))
+            ui.onNodeWithText("Еда").assertIsSelected()
+            save()
+            see("Отдых")
+            see("Еда")
+        }
+        Когда("при правке снимаю только Отдых") {
+            click("Пицца")
+            ui.onNodeWithTag("pages").performScrollToIndex(6)
+            waitFor(hasTestTag("page-7-7"))
+            formClick("Отдых")
+            click("Сохранить")
+            waitFor(hasTestTag("amount"), 0)
+        }
+        Тогда("Еда и сумма сохранены") { amount("450"); see("Еда"); absent("Отдых") }
+    }
+
+    @Test fun Подсказка_на_разных_страницах() {
+        Дано("покупка с категориями на двух страницах") {
+            repeat(6) { category("Метка $it") }
+            buy("Книга", "40", july.minusMonths(1), setOf(category("Дом"), category("Учёба")))
+        }
+        Когда("выбрана подсказка") { newExpense("Кни", "70"); choose("Книга") }
+        Тогда("отмечены обе категории") {
+            ui.onNodeWithText("Дом").assertIsSelected()
+            page(2, 2)
+            ui.onNodeWithText("Учёба").assertIsSelected()
         }
     }
 
@@ -1250,11 +1789,76 @@ class NotebookTest {
         ui.onNode(hasText(name) and isSelectable()).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
     }
 
+    private fun openDrawer() {
+        icon("Меню расходов")
+        ui.onNodeWithText("Архив").assertIsDisplayed()
+    }
+
+    private fun closedDrawer() {
+        absent("Архив")
+        ui.onNodeWithTag("amount").assertDoesNotExist()
+        waitFor(trash, 0)
+        see("Июль 2025")
+        see("Книга")
+        amount("350")
+    }
+
+    @Test fun Симметрия_навигации_и_значок_сборки() {
+        Дано("пустой декабрь 2026 года") { today(LocalDate.of(2026, 12, 1)) }
+        Когда("листаю в январь и обратно") {
+            icon("Следующий месяц")
+            see("Январь 2027")
+            icon("Предыдущий месяц")
+            see("Декабрь 2026")
+        }
+        Тогда("заголовок в центре между симметричными стрелками, меню у итога") {
+            val center = bounds("notebook").center.x
+            fun rect(title: String) = ui.onNodeWithContentDescription(title).fetchSemanticsNode().boundsInRoot
+            val left = rect("Предыдущий месяц").center.x
+            val right = rect("Следующий месяц").center.x
+            assertEquals(center, (left + right) / 2, 1f)
+            assertEquals(center, position("Декабрь 2026").center.x, 1f)
+            assertTrue(rect("Меню расходов").right <= position("За месяц").left)
+            assertTrue(rect("Меню расходов").top > position("Декабрь 2026").bottom)
+        }
+        Когда("нажимаю меню") { openDrawer() }
+        Тогда("слева заголовок со значком и один пункт Архив") {
+            val icon = ui.onNodeWithContentDescription("Значок приложения").assertIsDisplayed()
+            assertTrue(icon.fetchSemanticsNode().boundsInRoot.right < position("Потрачено").left)
+            see("Архив")
+        }
+    }
+
+    @Test fun Закрытие_боковой_панели() {
+        Дано("Книга за 350 рублей") { buy("Книга", "350") }
+        val screen = ui.onRoot()
+        Когда("свайп вправо из середины журнала") {
+            screen.performTouchInput { swipe(center, centerRight) }
+        }
+        Тогда("панель не открывается") { closedDrawer() }
+        Когда("свайп от левого края и обратный свайп") {
+            screen.performTouchInput { swipe(Offset(1f, centerY), center) }
+            ui.onNodeWithText("Архив").assertIsDisplayed()
+            screen.performTouchInput { swipe(center, Offset(1f, centerY)) }
+        }
+        Тогда("панель закрыта, запись на месте") { closedDrawer() }
+        Когда("касание затемнения") {
+            openDrawer()
+            screen.performTouchInput { click(Offset(width * 0.9f, centerY)) }
+        }
+        Тогда("касание не передалось журналу") { closedDrawer() }
+        Когда("системный возврат") {
+            openDrawer()
+            ui.runOnIdle { ui.activity.onBackPressedDispatcher.onBackPressed() }
+        }
+        Тогда("виден тот же журнал") { closedDrawer() }
+    }
+
     @Test fun Архив_из_журнала() {
         Дано("август 2025") { today(july.plusMonths(1)) }
         Когда("выбран июль и открыт архив") { icon("Предыдущий месяц"); archive() }
         Тогда("архив пуст, возврат к июлю") {
-            see("Архив пуст"); back(); see("Июль 2025"); see("Расходы"); see("Категории")
+            see("Архив пуст"); back(); see("Июль 2025"); see("Расходы"); see("Категории"); absent("Архив")
         }
     }
 

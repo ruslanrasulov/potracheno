@@ -54,10 +54,15 @@ class CoreTest {
         }
     }
     private val expenses = ManageExpenses(store, clock) { zone }
+    private val palette = linkedSetOf<Rgb>()
     private val categories = ManageCategories(object : CategoryStore {
+        override fun samples() = flowOf(palette.toList())
+        override suspend fun addSample(color: Rgb) { check(!fail); palette.add(color) }
+        override suspend fun removeSample(color: Rgb) { check(!fail); palette.remove(color) }
         override fun observe() = flowOf(directory.values.toList())
         override suspend fun count(id: CategoryId) = records.values.count { id in it.categories }
         override suspend fun put(category: Category, creating: Boolean) {
+            check(!fail)
             assertEquals(creating, category.id !in directory)
             if (directory.values.any { it.id != category.id && it.name.nameKey() == category.name.nameKey() })
                 throw DuplicateName()
@@ -68,6 +73,33 @@ class CoreTest {
             directory.remove(id)
         }
     }, clock)
+
+    @Test fun categoryAppearance() = runBlocking {
+        assertEquals(12, CategoryColor.entries.size)
+        assertEquals(96, IconKey.entries.size)
+        assertThrows(IllegalArgumentException::class.java) { IconKey.valueOf("other") }
+        assertThrows(IllegalArgumentException::class.java) { Rgb(-1) }
+        assertThrows(IllegalArgumentException::class.java) { Rgb(0x1000000) }
+        assertEquals("#000000", Rgb(0).name)
+        assertEquals("#FFFFFF", Rgb(0xffffff).name)
+        val pink = Rgb(0xffb4a2)
+        val first = categories.save(null, "Кафе", pink, IconKey.LOCAL_CAFE)
+        val second = categories.save(null, "Кофе", pink)
+        assertNull(second.icon)
+        categories.addSample(pink)
+        categories.addSample(Rgb(42))
+        categories.addSample(pink)
+        assertEquals(listOf(pink, Rgb(42)), categories.samples().first())
+        categories.removeSample(pink)
+        assertEquals(listOf(Rgb(42)), categories.samples().first())
+        assertEquals(listOf(first, second), categories.all().first())
+        assertEquals(first.copy(icon = null), categories.save(first.id, first.name, pink))
+        fail = true
+        assertTrue(runCatching { categories.addSample(pink) }.isFailure)
+        assertTrue(runCatching { categories.removeSample(Rgb(42)) }.isFailure)
+        assertTrue(runCatching { categories.save(first.id, "Чай", Rgb(0)) }.isFailure)
+        assertEquals(second, categories.all().first().last())
+    }
 
     @Test fun positionsAndRestoration() = runBlocking {
         suspend fun entries() = expenses.journal(YearMonth.from(day)).first().days.single().entries

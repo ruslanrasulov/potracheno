@@ -2,7 +2,12 @@ package ru.potracheno.adapter.`in`
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -11,7 +16,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -27,7 +33,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 
 @Composable
-private fun Heading(title: String, enabled: Boolean, close: () -> Unit) {
+internal fun Heading(title: String, enabled: Boolean, close: () -> Unit) {
     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
         Text(title, style = MaterialTheme.typography.titleLarge)
         IconButton(close, enabled = enabled) { Icon(Icons.Default.Close, "Закрыть") }
@@ -35,7 +41,7 @@ private fun Heading(title: String, enabled: Boolean, close: () -> Unit) {
 }
 
 @Composable
-private fun Confirm(text: String, cancel: () -> Unit, delete: () -> Unit) {
+internal fun Confirm(text: String, cancel: () -> Unit, delete: () -> Unit) {
     AlertDialog(
         onDismissRequest = cancel, title = { Text("Подтвердите удаление") },
         text = { Text(text) },
@@ -45,14 +51,13 @@ private fun Confirm(text: String, cancel: () -> Unit, delete: () -> Unit) {
 }
 
 @Composable
-private fun Actions(create: Boolean, enabled: Boolean, save: () -> Unit, remove: String, delete: () -> Unit) {
+internal fun Actions(create: Boolean, enabled: Boolean, save: () -> Unit, remove: String, delete: () -> Unit) {
     Button(save, Modifier.fillMaxWidth(), enabled = enabled) { Text(if (create) "Добавить" else "Сохранить") }
     if (!create) TextButton(delete, Modifier.fillMaxWidth(), enabled = enabled) {
         Text(remove, color = MaterialTheme.colorScheme.error)
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ExpenseEditor(state: ExpenseForm, model: JournalModel, directory: List<Category>, createCategory: () -> Unit) {
     val draft = state.draft
@@ -110,47 +115,65 @@ fun ExpenseEditor(state: ExpenseForm, model: JournalModel, directory: List<Categ
         enabled = enabled, singleLine = true, label = { Text("Дата · ДД.ММ.ГГГГ") }, isError = state.dateError
     )
     if (state.dateError) Text("Проверьте дату", color = MaterialTheme.colorScheme.error)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        directory.forEach { category ->
-            val selected = category.id in draft.categories
-            FilterChip(selected, { model.toggle(category.id) }, label = { Label(category) }, enabled = enabled,
-                leadingIcon = if (selected) {{ Icon(Icons.Default.Check, "Выбрано", Modifier.size(16.dp)) }} else null)
-        }
+    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+        Text("Категории", fontWeight = FontWeight.Bold)
         TextButton(createCategory, enabled = enabled) { Text("+ Категория") }
     }
-    Button(model::submit, Modifier.fillMaxWidth(), enabled = enabled) {
-        Text(if (create) "Добавить" else "Сохранить")
-    }
-}
-
-private val colors = listOf("Красный", "Оранжевый", "Жёлтый", "Зелёный", "Синий", "Фиолетовый",
-    "Розовый", "Голубой", "Коричневый", "Серый", "Бирюзовый", "Индиго")
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun CategoryEditor(state: CategoryForm, model: CategoriesModel, onSaved: (CategoryId) -> Unit) {
-    val enabled = !state.busy
-    val create = state.id == null
-    Heading(if (create) "Новая категория" else "Изменить категорию", enabled) { model.change(null) }
-    OutlinedTextField(
-        state.name, { model.change(state.copy(name = it)) }, Modifier.fillMaxWidth().testTag("category-name"),
-        enabled = enabled, label = { Text("Название категории") }, singleLine = true, isError = state.error != null
-    )
-    state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-    FlowRow {
-        CategoryColor.entries.forEach { color ->
-            val ink = color.ink(MaterialTheme.colorScheme.background.luminance() < 0.5f)
-            IconToggleButton(state.color == color, { model.change(state.copy(color = color)) },
-                Modifier.semantics { contentDescription = colors[color.ordinal] }, enabled = enabled) {
-                Box(Modifier.size(36.dp).background(ink.background, RoundedCornerShape(12.dp)), Alignment.Center) {
-                    if (state.color == color) Icon(Icons.Default.Check, null, tint = ink.text)
+    if (directory.isNotEmpty()) {
+        val pages = (directory.size + 5) / 6
+        val pager = rememberPagerState { pages }
+        val keyboard = LocalSoftwareKeyboardController.current
+        val focus = LocalFocusManager.current
+        val target = directory.indexOfFirst { it.id == state.reveal }
+        LaunchedEffect(target, state.reveal) {
+            if (target >= 0) {
+                pager.scrollToPage(target / 6)
+                withFrameNanos { }
+                focus.clearFocus(force = true)
+                keyboard?.hide()
+                model.revealed()
+            }
+        }
+        HorizontalPager(pager, Modifier.fillMaxWidth().testTag("pages"), pageSpacing = 8.dp) { page ->
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                repeat(2) { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        repeat(3) { column ->
+                            val item = directory.getOrNull(page * 6 + row * 3 + column)
+                            val tile = Modifier.weight(1f).height(64.dp)
+                            if (item == null) Spacer(tile)
+                            else CategoryTile(item, item.id in draft.categories, enabled, tile) { model.toggle(item.id) }
+                        }
+                    }
                 }
             }
         }
+        if (pages > 1) Row(Modifier.fillMaxWidth().testTag("page-${pager.currentPage + 1}-$pages")
+            .semantics { contentDescription = "Страница ${pager.currentPage + 1} из $pages" },
+            horizontalArrangement = Arrangement.Center) {
+            repeat(pages) { page ->
+                val color = if (pager.currentPage == page) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                Box(Modifier.padding(2.dp).size(7.dp).background(color, CircleShape))
+            }
+        }
     }
-    Actions(create, enabled, { model.submit(onSaved) }, "Удалить категорию", model::confirm)
-    state.links?.let {
-        Confirm("Связанных расходов: $it. Расходы сохранятся.",
-            { model.change(state.copy(links = null)) }, { model.submit(onSaved) })
+}
+
+@Composable
+private fun CategoryTile(category: Category, selected: Boolean, enabled: Boolean, modifier: Modifier, toggle: () -> Unit) {
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val ink = category.color.ink(dark)
+    val shape = RoundedCornerShape(12.dp)
+    Box(modifier.clip(shape).background(ink.background)
+        .then(if (selected) Modifier.border(2.dp, ink.text, shape) else Modifier)
+        .selectable(selected, enabled = enabled, onClick = toggle), Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            SymbolIcon(category.icon, ink, Modifier.size(22.dp))
+            Text(category.name, Modifier.padding(horizontal = 5.dp).testTag("label-${category.color.name}-$dark"),
+                color = ink.text, style = MaterialTheme.typography.labelMedium, maxLines = 2,
+                overflow = TextOverflow.Ellipsis)
+        }
+        if (selected) Icon(Icons.Default.Check, "Выбрано",
+            Modifier.align(Alignment.TopEnd).padding(3.dp).size(16.dp), tint = ink.text)
     }
 }

@@ -18,6 +18,7 @@ android {
         versionName = "1.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
+    sourceSets["androidTest"].assets.srcDir("schemas")
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -68,4 +69,72 @@ tasks.register<JacocoReport>("jacocoDebugReport") {
         xml.required.set(true)
         html.required.set(true)
     }
+}
+
+@org.gradle.work.DisableCachingByDefault(because = "Личные изображения остаются в локальной сборке")
+abstract class Branding : DefaultTask() {
+    @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val images: ConfigurableFileCollection
+    @get:InputFile @get:PathSensitive(PathSensitivity.NONE)
+    abstract val notebook: RegularFileProperty
+    @get:OutputDirectory abstract val output: DirectoryProperty
+
+    @TaskAction fun generate() {
+        val root = output.get().asFile
+        root.deleteRecursively()
+        fun target(path: String) = root.resolve(path).also { it.parentFile.mkdirs() }
+        val icon = target("mipmap-anydpi/ic_launcher.xml")
+        val scene = images.files.any { it.name == "splash.png" }
+        for (png in images) {
+            val path = png.parentFile.name + "/" + png.name
+            try {
+                check(javax.imageio.ImageIO.getImageReadersByFormatName("png").next().run {
+                    try {
+                        javax.imageio.ImageIO.createImageInputStream(png).use {
+                            input = it
+                            read(0) != null
+                        }
+                    } finally { dispose() }
+                })
+            } catch (e: Exception) {
+                throw GradleException("Повреждён PNG local-assets/$path", e)
+            }
+            png.copyTo(target("drawable-nodpi/personal_" + png.name))
+        }
+        if (images.files.none { it.name == "icon.png" }) notebook.get().asFile.copyTo(icon)
+        else {
+            target("drawable/framed.xml").writeText("""
+                <inset xmlns:android="http://schemas.android.com/apk/res/android"
+                    android:drawable="@drawable/personal_icon" android:inset="25%" />
+            """.trimIndent())
+            icon.writeText("""
+                <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+                    <background android:drawable="@color/frame_background" />
+                    <foreground android:drawable="@drawable/framed" />
+                </adaptive-icon>
+            """.trimIndent())
+        }
+        target("values/branding.xml").writeText("""
+            <resources>
+                <color name="frame_background">#543C1D</color>
+                <bool name="has_scene">$scene</bool>
+                <item type="drawable" name="start_scene">@drawable/${if (scene) "personal_splash" else "ic_notebook"}</item>
+            </resources>
+        """.trimIndent())
+    }
+}
+
+val personalImages = rootProject.fileTree("local-assets") { include("launcher/icon.png", "splash/splash.png") }
+
+// Личные файлы попадают также в промежуточные ресурсы и APK.
+tasks.configureEach {
+    outputs.doNotCacheIf("Сборка с личным оформлением") { !personalImages.isEmpty }
+}
+
+androidComponents.onVariants { variant ->
+    val branding = tasks.register<Branding>("prepare" + variant.name.replaceFirstChar { it.uppercase() } + "Branding") {
+        images.from(personalImages)
+        notebook.set(layout.projectDirectory.file("standard/ic_launcher.xml"))
+    }
+    variant.sources.res!!.addGeneratedSourceDirectory(branding, Branding::output)
 }

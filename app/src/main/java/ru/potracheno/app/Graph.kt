@@ -24,7 +24,7 @@ class Potracheno : Application()
 object Graph {
     @Provides @Singleton
     fun database(@ApplicationContext context: Context): JournalDatabase =
-        Room.databaseBuilder(context, JournalDatabase::class.java, "journal.db").build()
+        Room.databaseBuilder(context, JournalDatabase::class.java, "journal.db").addMigrations(migration2To3).build()
 
     @Provides fun clock(): Clock = Clock.systemUTC()
     @Provides fun expenseStore(store: RoomExpenses): ExpenseStore = store

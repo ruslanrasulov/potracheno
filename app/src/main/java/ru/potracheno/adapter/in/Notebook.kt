@@ -8,7 +8,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.automirrored.filled.*
@@ -17,6 +17,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -60,42 +63,66 @@ fun Notebook(model: JournalModel, categories: CategoriesModel) {
             }
         }
         var archive by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-        Scaffold(
-            snackbarHost = { SnackbarHost(host) },
-            bottomBar = {
-                if (!archive) NavigationBar(containerColor = scheme.surface) {
-                    NavigationBarItem(!inCategories, { inCategories = false }, { Icon(Icons.AutoMirrored.Filled.List, null) },
-                        label = { Text("Расходы") })
-                    NavigationBarItem(inCategories, { inCategories = true }, { Icon(Icons.Default.Star, null) },
-                        label = { Text("Категории") })
-                }
-            },
-            floatingActionButton = {
-                if (!archive) FloatingActionButton(
-                    onClick = { if (inCategories) categories.open() else model.open() },
-                    containerColor = scheme.primary, contentColor = scheme.onPrimary
-                ) { Icon(Icons.Default.Add, "Добавить") }
-            }
-        ) { padding ->
-            Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
-                if (archive) ArchiveScreen(model, directory) { archive = false }
-                else if (inCategories) {
-                    Text("Категории", Modifier.padding(vertical = 20.dp), style = MaterialTheme.typography.headlineMedium)
-                    if (directory.isEmpty()) Empty("Создайте первую категорию")
-                    LazyColumn(contentPadding = PaddingValues(bottom = 96.dp)) {
-                        items(directory, key = { it.id.value.toString() }) {
-                            Row(Modifier.fillMaxWidth().clickable { categories.open(it) }.padding(vertical = 14.dp)) {
-                                Label(it)
-                            }
-                            HorizontalDivider()
+        JournalDrawer(!archive && !inCategories, { archive = true }) { openDrawer ->
+            Scaffold(
+                snackbarHost = { SnackbarHost(host) },
+                bottomBar = {
+                    if (!archive) Box(Modifier.fillMaxWidth()) {
+                        val surface = if (dark) Color(0xff202c28) else Color.White
+                        NavigationBar(
+                            Modifier.padding(top = 22.dp).testTag("panel").drawBehind {
+                                val x = center.x
+                                val r = 36.dp.toPx()
+                                drawPath(Path().apply {
+                                    moveTo(0f, 0f)
+                                    lineTo(x - r * 1.4f, 0f)
+                                    cubicTo(x - r, 0f, x - r * 1.2f, r * 1.2f, x, r * 1.2f)
+                                    cubicTo(x + r * 1.2f, r * 1.2f, x + r, 0f, x + r * 1.4f, 0f)
+                                    lineTo(size.width, 0f)
+                                    lineTo(size.width, size.height)
+                                    lineTo(0f, size.height)
+                                    close()
+                                }, surface)
+                            }, containerColor = Color.Transparent, tonalElevation = 0.dp
+                        ) {
+                            NavigationBarItem(!inCategories, { inCategories = false },
+                                { Icon(Icons.AutoMirrored.Filled.List, null) }, label = { Text("Расходы") })
+                            Spacer(Modifier.width(72.dp))
+                            NavigationBarItem(inCategories, { inCategories = true },
+                                { Icon(Icons.Default.Star, null) }, label = { Text("Категории") })
                         }
+                        FloatingActionButton(
+                            onClick = { if (inCategories) categories.open() else model.open() },
+                            modifier = Modifier.align(Alignment.TopCenter).size(60.dp).testTag("add"),
+                            shape = CircleShape, containerColor = scheme.primary, contentColor = scheme.onPrimary
+                        ) { Icon(Icons.Default.Add, "Добавить") }
                     }
-                } else JournalScreen(model, directory.associateBy { it.id }) { archive = true }
+                }
+            ) { padding ->
+                Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
+                    if (archive) ArchiveScreen(model, directory) { archive = false }
+                    else if (inCategories) {
+                        Text("Категории", Modifier.padding(vertical = 20.dp), style = MaterialTheme.typography.headlineMedium)
+                        if (directory.isEmpty()) Empty("Создайте первую категорию")
+                        LazyColumn(contentPadding = PaddingValues(bottom = 20.dp)) {
+                            items(directory, key = { it.id.value.toString() }) {
+                                Row(Modifier.fillMaxWidth().clickable { categories.open(it) }.padding(vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                    Swatch(it.color, it.icon)
+                                    Text(it.name, Modifier.weight(1f))
+                                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null,
+                                        tint = scheme.onSurfaceVariant)
+                                }
+                                HorizontalDivider()
+                            }
+                        }
+                    } else JournalScreen(model, directory.associateBy { it.id }, openDrawer)
+                }
             }
         }
         if (expense != null || category != null) {
             // После смахивания форма категории скрыта. Черновику нужен собственный SheetState.
-            key(category != null) {
+            key(category != null, category?.screen) {
                 val sheet = rememberModalBottomSheetState(
                     skipPartiallyExpanded = true,
                     confirmValueChange = { target ->
@@ -104,7 +131,7 @@ fun Notebook(model: JournalModel, categories: CategoriesModel) {
                     }
                 )
                 ModalBottomSheet(
-                    onDismissRequest = { if (category != null) categories.change(null) else model.dismiss() },
+                    onDismissRequest = { if (category != null) categories.back() else model.dismiss() },
                     sheetState = sheet
                 ) {
                     val scroll = rememberScrollState()
@@ -120,11 +147,17 @@ fun Notebook(model: JournalModel, categories: CategoriesModel) {
                             sheet.expand()
                         }
                     }
-                    Column(Modifier.fillMaxWidth().imePadding().verticalScroll(scroll)
-                        .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        category?.let { CategoryEditor(it, categories, model::toggle) }
-                            ?: expense?.let { ExpenseEditor(it, model, directory) { categories.open() } }
+                    Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 20.dp)) {
+                        Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(scroll)
+                            .padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            category?.let { CategoryEditor(it, categories, model::created) }
+                                ?: expense?.let { ExpenseEditor(it, model, directory) { categories.open() } }
+                        }
+                        if (category == null) expense?.let {
+                            Button(model::submit, Modifier.fillMaxWidth().padding(bottom = 8.dp), enabled = !it.busy) {
+                                Text(if (it.draft.original == null) "Добавить" else "Сохранить")
+                            }
+                        }
                     }
                 }
             }
@@ -140,7 +173,7 @@ private fun Empty(message: String) {
 }
 
 @Composable
-private fun JournalScreen(model: JournalModel, categories: Map<CategoryId, Category>, openArchive: () -> Unit) {
+private fun JournalScreen(model: JournalModel, categories: Map<CategoryId, Category>, openDrawer: () -> Unit) {
     val month by model.month.collectAsStateWithLifecycle()
     val snapshot by model.journal.collectAsStateWithLifecycle()
     val journal = snapshot?.takeIf { it.first == month }?.second
@@ -155,25 +188,19 @@ private fun JournalScreen(model: JournalModel, categories: Map<CategoryId, Categ
         IconButton({ model.select(month.plusMonths(1)) }, enabled = month < YearMonth.of(9999, 12)) {
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Следующий месяц")
         }
-        Box {
-            var menu by remember { mutableStateOf(false) }
-            IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Меню расходов") }
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                DropdownMenuItem(text = { Text("Архив") }, onClick = {
-                    menu = false
-                    openArchive()
-                })
-            }
-        }
     }
     if (picker) MonthChoice(month, { picker = false }) { model.select(it ?: model.current()); picker = false }
     if (journal == null) return
     Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.secondaryContainer) {
-        Column(Modifier.padding(20.dp)) {
-            Text("За месяц", style = MaterialTheme.typography.labelLarge)
-            Text("${journal.total.rubles()} ₽", Modifier.testTag("month-total"),
-                style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Row(Modifier.padding(start = 4.dp, end = 16.dp, top = 16.dp, bottom = 16.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            IconButton(openDrawer) { Icon(Icons.Default.Menu, "Меню расходов") }
+            Column {
+                Text("За месяц", style = MaterialTheme.typography.labelLarge)
+                Text("${journal.total.rubles()} ₽", Modifier.testTag("month-total"),
+                    style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            }
         }
     }
     if (journal.days.isEmpty()) Empty("Добавьте первый расход")
@@ -184,7 +211,7 @@ private fun JournalScreen(model: JournalModel, categories: Map<CategoryId, Categ
         var raised by remember { mutableStateOf<ExpenseId?>(null) }
         val drag = remember(journal.days) { DayDrag { raised = it } }
         val list = rememberLazyListState()
-        LazyColumn(Modifier.testTag("journal"), state = list, contentPadding = PaddingValues(bottom = 96.dp)) {
+        LazyColumn(Modifier.testTag("journal"), state = list, contentPadding = PaddingValues(bottom = 20.dp)) {
             journal.days.forEach { day ->
                 item {
                     Row(Modifier.fillMaxWidth().padding(top = 22.dp, bottom = 6.dp),

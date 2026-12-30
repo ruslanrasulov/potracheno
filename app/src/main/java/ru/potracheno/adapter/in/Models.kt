@@ -43,6 +43,7 @@ data class FilterDraft(val filters: ArchiveFilters, val error: Bound? = null)
 
 data class ExpenseForm(
     val draft: Draft,
+    val reveal: CategoryId? = null,
     val date: String = draft.date.format(dateFormat),
     val busy: Boolean = false,
     val invalid: InvalidFields? = null,
@@ -128,6 +129,15 @@ class JournalModel @Inject constructor(private val expenses: Expenses) : ViewMod
         change(old.copy(draft = old.draft.copy(name = item.name, categories = item.categories)))
     }
 
+    fun created(id: CategoryId) {
+        val old = editing.value ?: return
+        change(old.copy(draft = old.draft.copy(categories = old.draft.categories + id), reveal = id))
+    }
+
+    fun revealed() {
+        editing.value = editing.value?.copy(reveal = null)
+    }
+
     fun toggle(id: CategoryId) {
         val old = editing.value ?: return
         val ids = old.draft.categories
@@ -185,10 +195,17 @@ class JournalModel @Inject constructor(private val expenses: Expenses) : ViewMod
     }
 }
 
+enum class CategoryScreen { FORM, SYMBOLS, COLOR }
+
 data class CategoryForm(
     val id: CategoryId? = null,
     val name: String = "",
-    val color: CategoryColor = CategoryColor.GREEN,
+    val color: Shade = CategoryColor.GREEN,
+    val icon: IconKey? = null,
+    val screen: CategoryScreen = CategoryScreen.FORM,
+    val query: String = "",
+    val picker: ColorDraft? = null,
+    val reveal: Rgb? = null,
     val busy: Boolean = false,
     val links: Int? = null,
     val error: String? = null
@@ -196,23 +213,47 @@ data class CategoryForm(
 
 @HiltViewModel
 class CategoriesModel @Inject constructor(private val categories: Categories) : ViewModel() {
+    val samples = categories.samples().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val directory = categories.all().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     private val editing = MutableStateFlow<CategoryForm?>(null)
     val form = editing.asStateFlow()
 
     fun open(category: Category? = null) {
-        editing.value = if (category == null) CategoryForm() else CategoryForm(category.id, category.name, category.color)
+        editing.value = if (category == null) CategoryForm() else CategoryForm(
+            category.id, category.name, category.color, category.icon, reveal = category.color as? Rgb
+        )
     }
 
     fun change(value: CategoryForm?) {
         if (editing.value?.busy != true) editing.value = value?.copy(error = null)
     }
 
+    fun back() {
+        val old = editing.value ?: return
+        change(if (old.screen == CategoryScreen.FORM) null
+            else old.copy(screen = CategoryScreen.FORM, query = "", picker = null))
+    }
+
+    fun saveColor() = write {
+        val rgb = checkNotNull(it.picker?.rgb)
+        categories.addSample(rgb)
+        it.copy(color = rgb, screen = CategoryScreen.FORM, picker = null, reveal = rgb)
+    }
+
+    fun removeSample(color: Rgb) = write {
+        categories.removeSample(color)
+        it.copy(error = null)
+    }
+
+    fun revealed() {
+        editing.value = editing.value?.copy(reveal = null)
+    }
+
     fun confirm() = write { it.copy(links = categories.count(checkNotNull(it.id))) }
 
     fun submit(onSaved: (CategoryId) -> Unit) = write {
         if (it.links != null) categories.delete(checkNotNull(it.id))
-        else onSaved(categories.save(it.id, it.name, it.color).id)
+        else onSaved(categories.save(it.id, it.name, it.color, it.icon).id)
         null
     }
 

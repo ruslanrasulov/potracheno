@@ -23,7 +23,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import ru.potracheno.expenses.domain.*
@@ -161,9 +161,16 @@ internal fun Entry(
             shadowElevation = if (moving) 8.dp.toPx() else 0f
         }.clipToBounds()) {
         if (opened || displacement() < 0f) {
-            Box(Modifier.matchParentSize().background(Color(0xffba1a1a)), contentAlignment = Alignment.CenterEnd) {
-                if (opened) IconButton({ reveal(false); model.delete(entry.id) }, Modifier.width(56.dp)) {
-                    Icon(Icons.Default.Delete, "Удалить расход", tint = Color.White)
+            Box(Modifier.matchParentSize(), contentAlignment = Alignment.CenterEnd) {
+                Box(Modifier.width(56.dp).fillMaxHeight()
+                    .graphicsLayer { translationX = width + displacement() }
+                    .background(Color(0xffba1a1a)).testTag("delete-button")
+                    .clickable(enabled = opened && swipe == null) {
+                        reveal(false)
+                        model.delete(entry.id)
+                    }, Alignment.Center) {
+                    Icon(Icons.Default.Delete, if (opened) "Удалить расход" else null,
+                        Modifier.testTag("delete-icon"), tint = Color.White)
                 }
             }
         }
@@ -212,18 +219,25 @@ internal fun Entry(
             .clickable { if (opened) reveal(false) else model.open(entry) }
             .heightIn(min = 48.dp).padding(vertical = 12.dp), verticalArrangement = Arrangement.Center) {
             val amount = "${entry.money.kopecks.toBigInteger().rubles()} ₽"
-            val stacked = amount.length > 12 || LocalDensity.current.fontScale > 1.3f
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(entry.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (entry.categories.isNotEmpty()) {
-                    Row(Modifier.weight(1f).testTag("ribbon-${entry.name}").onGloballyPositioned { strip = it }
-                        .horizontalScroll(ribbon, enabled = ribbon.maxValue > 0), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        entry.categories.mapNotNull(categories::get).sortedBy { it.name }.forEach { Label(it) }
+            val style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium)
+            val measured = rememberTextMeasurer().measure(amount, style, maxLines = 1).size.width
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val column = maxWidth * 0.38f
+                val amountWidth = with(LocalDensity.current) { measured.toDp() }
+                val stacked = amountWidth + 80.dp > maxWidth - column || LocalDensity.current.fontScale > 1.3f
+                Column {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                        Text(entry.name, Modifier.width(column).padding(end = 6.dp))
+                        Row(Modifier.weight(1f).testTag("ribbon-${entry.name}").onGloballyPositioned { strip = it }
+                            .horizontalScroll(ribbon, enabled = ribbon.maxValue > 0),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            entry.categories.mapNotNull(categories::get).sortedBy { it.name }.forEach { Label(it) }
+                        }
+                        if (!stacked) Text(amount, Modifier.padding(start = 8.dp), style = style)
                     }
+                    if (stacked) Text(amount, Modifier.align(Alignment.End), style = style)
                 }
-                if (!stacked) Text(amount, fontWeight = FontWeight.Medium)
             }
-            if (stacked) Text(amount, Modifier.align(Alignment.End), fontWeight = FontWeight.Medium)
         }
     }
 }

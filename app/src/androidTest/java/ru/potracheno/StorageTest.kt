@@ -38,7 +38,7 @@ class StorageTest {
     private val categories get() = ManageCategories(RoomCategories(db), clock)
 
     @Before fun open() {
-        db = Room.databaseBuilder(context, JournalDatabase::class.java, file).build()
+        db = Room.databaseBuilder(context, JournalDatabase::class.java, file).addMigrations(migration2To3).build()
     }
 
     private fun restart() {
@@ -51,9 +51,84 @@ class StorageTest {
         context.deleteDatabase(file)
     }
 
+    @Test fun upgradeFromTwo() = runBlocking {
+        db.close()
+        val path = "ru.potracheno.adapter.out.JournalDatabase/2.json"
+        val schema = InstrumentationRegistry.getInstrumentation().context.assets.open(path).bufferedReader().use {
+            org.json.JSONObject(it.readText()).getJSONObject("database").getJSONArray("entities")
+        }
+        val colors = CategoryColor.entries.associateWith { UUID.randomUUID().toString() }
+        val purchases = List(3) { UUID.randomUUID().toString() }
+        context.openOrCreateDatabase(file, Context.MODE_PRIVATE, null).use { sql ->
+            repeat(schema.length()) { i ->
+                val entity = schema.getJSONObject(i)
+                fun create(item: org.json.JSONObject) {
+                    sql.execSQL(item.getString("createSql").replace("\${TABLE_NAME}", entity.getString("tableName")))
+                }
+                create(entity)
+                entity.optJSONArray("indices")?.let { indices ->
+                    repeat(indices.length()) { create(indices.getJSONObject(it)) }
+                }
+            }
+            colors.forEach { (color, id) ->
+                sql.execSQL("INSERT INTO category VALUES(?,?,?,?,NULL)",
+                    arrayOf(id, color.name, color.name.nameKey(), color.name))
+            }
+            purchases.forEachIndexed { index, id ->
+                sql.execSQL("INSERT INTO expense VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    arrayOf<Any?>(id, "Чай", "чай", 3000 + index, day.toEpochDay(), 10, 20, index + 1, index,
+                        if (index == 1) 30 else null))
+                colors.values.forEach { sql.execSQL("INSERT INTO expense_category VALUES(?,?)", arrayOf(id, it)) }
+            }
+            sql.version = 2
+        }
+        open()
+        assertTrue(categories.samples().first().isEmpty())
+        colors.forEach { (color, id) ->
+            assertEquals(CategoryRow(id, color.name, color.name.nameKey(), color.name), dao.category(id))
+        }
+        purchases.forEachIndexed { index, id ->
+            assertEquals(ExpenseRow(id, "Чай", "чай", 3000L + index, day.toEpochDay(), 10, 20,
+                index + 1L, index, if (index == 1) 30L else null), dao.expense(id))
+            assertEquals(colors.values.map { Link(id, it) }.toSet(), dao.links(id).toSet())
+        }
+        val pink = Rgb(0xffb4a2)
+        val old = categories.all().first().first()
+        val updated = categories.save(old.id, old.name, pink, IconKey.LOCAL_CAFE)
+        listOf(pink, Rgb(1), Rgb(0), pink).forEach { categories.addSample(it) }
+        restart()
+        assertEquals(listOf(pink, Rgb(1), Rgb(0)), categories.samples().first())
+        categories.removeSample(pink)
+        restart()
+        assertEquals(listOf(Rgb(1), Rgb(0)), categories.samples().first())
+        assertEquals(updated, categories.all().first().first())
+    }
+
+    @Test fun colorDraftBoundaries() {
+        val initial = ru.potracheno.adapter.`in`.ColorDraft.from(Rgb(0x123456))
+        assertEquals(Rgb(0), initial.adjust(v = 0f).rgb)
+        assertEquals(Rgb(0xffffff), initial.adjust(s = 0f, v = 1f).rgb)
+        assertEquals(Rgb(0xff0000), initial.adjust(h = 360f, s = 1f, v = 1f).rgb)
+        val invalid = initial.type("#12ZZ")
+        assertNull(invalid.rgb)
+        assertEquals(initial.hue, invalid.hue)
+        assertEquals(Rgb(0xffb4a2), invalid.type("#ffB4A2").rgb)
+    }
+
+    @Test fun symbolCatalogue() {
+        val groups = ru.potracheno.adapter.`in`.searchSymbols("")
+        assertEquals(8, groups.size)
+        groups.values.forEach { assertEquals(12, it.size) }
+        val items = groups.values.flatten()
+        assertEquals(IconKey.entries.toSet(), items.map { it.key }.toSet())
+        assertEquals(96, items.map { it.drawable }.distinct().size)
+        items.forEach { assertNotNull(context.getDrawable(it.drawable)) }
+        assertEquals(IconKey.LOCAL_CAFE, ru.potracheno.adapter.`in`.searchSymbols("кОФ").values.flatten().single().key)
+    }
+
     @Test fun freshSchemaAndReopen() = runBlocking {
         val sql = db.openHelper.writableDatabase
-        assertEquals(2, sql.version)
+        assertEquals(3, sql.version)
         sql.query("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('tag','expense_tag')").use {
             assertFalse(it.moveToFirst())
         }

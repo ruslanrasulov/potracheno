@@ -16,6 +16,34 @@ import java.time.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ModelTest {
+    @Test fun sceneDeadlineSurvivesRecomposition() {
+        var time = 5000L
+        val scene = ru.potracheno.app.SceneTimer { time }
+        assertFalse(scene.showing)
+        assertEquals(1500L, scene.remaining())
+        assertTrue(scene.showing)
+        time += 1499
+        assertEquals(1L, scene.remaining())
+        time++
+        assertEquals(0L, scene.remaining())
+        scene.close()
+        scene.close()
+        assertTrue(scene.closed)
+        assertFalse(scene.showing)
+        assertEquals(0L, scene.remaining())
+    }
+
+    @Test fun customContrast() {
+        for (code in listOf(0, 0x757575, 0x767676, 0x777777, 0xFFFFFF, 0xFFB4A2)) {
+            for (dark in listOf(true, false)) {
+                val ink = ru.potracheno.categories.domain.Rgb(code).ink(dark)
+                val a = ink.background.luminance()
+                val b = ink.text.luminance()
+                assertTrue((maxOf(a, b) + 0.05) / (minOf(a, b) + 0.05) >= 4.5)
+            }
+        }
+    }
+
     private val dispatcher = StandardTestDispatcher()
     private val day = LocalDate.of(2025, 7, 3)
     private var writes = 0
