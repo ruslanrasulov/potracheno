@@ -5,8 +5,8 @@ import androidx.room.withTransaction
 import kotlinx.coroutines.flow.map
 import ru.potracheno.expenses.application.ExpenseStore
 import ru.potracheno.expenses.domain.*
-import ru.potracheno.tags.application.*
-import ru.potracheno.tags.domain.*
+import ru.potracheno.categories.application.*
+import ru.potracheno.categories.domain.*
 import java.time.Instant
 import java.time.LocalDate
 import java.util.UUID
@@ -15,35 +15,69 @@ import javax.inject.Inject
 private fun Purchase.toExpense() = Expense(
     ExpenseId(UUID.fromString(row.id)), row.name, Money(row.kopecks),
     LocalDate.ofEpochDay(row.expenseDate),
-    tags.filter { it.deletedAt == null }.mapTo(mutableSetOf()) { TagId(UUID.fromString(it.id)) },
-    Instant.ofEpochMilli(row.createdAt), Instant.ofEpochMilli(row.updatedAt), row.insertionOrder
+    categories.filter { it.deletedAt == null }.mapTo(mutableSetOf()) { CategoryId(UUID.fromString(it.id)) },
+    Instant.ofEpochMilli(row.createdAt), Instant.ofEpochMilli(row.updatedAt), row.insertionOrder, row.dayPosition
 )
 
 class RoomExpenses @Inject constructor(private val db: JournalDatabase) : ExpenseStore {
     private val dao = db.dao()
+
+    override fun archived(criteria: ArchiveCriteria) = with(criteria) {
+        dao.archived(substring, exactKopecks, min, max, boughtFrom?.toEpochDay(), boughtTo?.toEpochDay(),
+            deletedFrom?.toEpochMilli(), deletedBefore?.toEpochMilli(), categories.isEmpty() && !uncategorized,
+            categories.map { it.value.toString() }, uncategorized).map { purchases ->
+            purchases.map { ArchivedExpense(it.toExpense(), Instant.ofEpochMilli(checkNotNull(it.row.deletedAt))) }
+        }
+    }
 
     override fun between(start: LocalDate, endExclusive: LocalDate) =
         dao.month(start.toEpochDay(), endExclusive.toEpochDay()).map { it.map(Purchase::toExpense) }
 
     override fun matching(prefix: String) = dao.search(prefix).map { it.map(Purchase::toExpense) }
 
+    private fun List<ExpenseRow>.order() = DayOrder(map {
+        DaySlot(ExpenseId(UUID.fromString(it.id)), it.deletedAt != null)
+    })
+
+    private suspend fun place(rows: List<ExpenseRow>, ordered: List<ExpenseId>) {
+        val positions = rows.associate { it.id to it.dayPosition }
+        ordered.forEachIndexed { index, id ->
+            val key = id.value.toString()
+            if (positions[key] != index) dao.place(key, index)
+        }
+    }
+
+    override suspend fun reorder(date: LocalDate, visible: List<ExpenseId>) = db.withTransaction {
+        val rows = dao.day(date.toEpochDay())
+        place(rows, rows.order().reorder(visible))
+    }
+
+    override suspend fun restore(id: ExpenseId, at: Instant) =
+        dao.restore(id.value.toString(), at.toEpochMilli())
+
     override suspend fun put(expense: Expense, creating: Boolean) = db.withTransaction {
         val id = expense.id.value.toString()
         val previous = if (creating) null else checkNotNull(dao.expense(id)).also { check(it.deletedAt == null) }
+        val date = expense.expenseDate.toEpochDay()
+        if (previous != null && previous.expenseDate != date) {
+            val source = dao.day(previous.expenseDate)
+            place(source, source.order().without(expense.id))
+        }
         val row = ExpenseRow(
             id, expense.name, expense.name.nameKey(), expense.money.kopecks, expense.expenseDate.toEpochDay(),
             previous?.createdAt ?: expense.createdAt.toEpochMilli(), expense.updatedAt.toEpochMilli(),
-            previous?.insertionOrder ?: Math.incrementExact(dao.lastOrder())
+            previous?.insertionOrder ?: Math.incrementExact(dao.lastOrder()),
+            dao.day(date).order().positionFor(expense.id)
         )
         if (creating) dao.insertExpense(row) else {
             dao.updateExpense(row)
             dao.clearActiveLinks(id)
         }
-        expense.tags.forEach {
-            val tagId = it.value.toString()
-            // Отсутствующий UUID отклонит внешний ключ, существующий тег должен быть активен.
-            check(dao.tag(tagId)?.deletedAt == null)
-            dao.link(Link(id, tagId))
+        expense.categories.forEach {
+            val categoryId = it.value.toString()
+            // Отсутствующий UUID отклонит внешний ключ, существующая категория должна быть активна.
+            check(dao.category(categoryId)?.deletedAt == null)
+            dao.link(Link(id, categoryId))
         }
     }
 
@@ -51,20 +85,20 @@ class RoomExpenses @Inject constructor(private val db: JournalDatabase) : Expens
         dao.deleteExpense(id.value.toString(), at.toEpochMilli())
 }
 
-class RoomTags @Inject constructor(private val db: JournalDatabase) : TagStore {
+class RoomCategories @Inject constructor(private val db: JournalDatabase) : CategoryStore {
     private val dao = db.dao()
 
-    override fun observe() = dao.tags().map { rows ->
-        rows.map { Tag(TagId(UUID.fromString(it.id)), it.name, TagColor.valueOf(it.color)) }
+    override fun observe() = dao.categories().map { rows ->
+        rows.map { Category(CategoryId(UUID.fromString(it.id)), it.name, CategoryColor.valueOf(it.color)) }
     }
 
-    override suspend fun put(tag: Tag, creating: Boolean) {
-        val row = TagRow(tag.id.value.toString(), tag.name, tag.name.nameKey(), tag.color.name)
+    override suspend fun put(category: Category, creating: Boolean) {
+        val row = CategoryRow(category.id.value.toString(), category.name, category.name.nameKey(), category.color.name)
         try {
             db.withTransaction {
-                if (creating) dao.insertTag(row) else {
-                    check(checkNotNull(dao.tag(row.id)).deletedAt == null)
-                    dao.updateTag(row)
+                if (creating) dao.insertCategory(row) else {
+                    check(checkNotNull(dao.category(row.id)).deletedAt == null)
+                    dao.updateCategory(row)
                 }
             }
         } catch (_: SQLiteConstraintException) {
@@ -72,7 +106,7 @@ class RoomTags @Inject constructor(private val db: JournalDatabase) : TagStore {
         }
     }
 
-    override suspend fun count(id: TagId) = dao.count(id.value.toString())
-    override suspend fun remove(id: TagId, at: Instant) =
-        dao.deleteTag(id.value.toString(), at.toEpochMilli())
+    override suspend fun count(id: CategoryId) = dao.count(id.value.toString())
+    override suspend fun remove(id: CategoryId, at: Instant) =
+        dao.deleteCategory(id.value.toString(), at.toEpochMilli())
 }

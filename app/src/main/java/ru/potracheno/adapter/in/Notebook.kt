@@ -1,10 +1,14 @@
 package ru.potracheno.adapter.`in`
 
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.automirrored.filled.*
@@ -17,11 +21,10 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ru.potracheno.expenses.domain.*
-import ru.potracheno.tags.domain.*
+import ru.potracheno.categories.domain.*
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -32,66 +35,82 @@ private val dayFormat = DateTimeFormatter.ofPattern("d MMMM", russian)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Notebook(model: JournalModel, tags: TagsModel) {
-    val directory by tags.directory.collectAsStateWithLifecycle()
+fun Notebook(model: JournalModel, categories: CategoriesModel) {
+    val directory by categories.directory.collectAsStateWithLifecycle()
     val expense by model.form.collectAsStateWithLifecycle()
-    val tag by tags.form.collectAsStateWithLifecycle()
-    var inTags by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    val category by categories.form.collectAsStateWithLifecycle()
+    var inCategories by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val dark = isSystemInDarkTheme()
     val scheme = if (dark) darkColorScheme(primary = Color(0xff84d8be), primaryContainer = Color(0xff00513f),
         secondaryContainer = Color(0xff304c44), background = Color(0xff111816), surface = Color(0xff111816))
     else lightColorScheme(primary = Color(0xff006b52), primaryContainer = Color(0xffaff2da),
         secondaryContainer = Color(0xffd0eee3), background = Color(0xfff6f9f6), surface = Color(0xfff6f9f6))
     MaterialTheme(colorScheme = scheme) {
+        val host = remember { SnackbarHostState() }
+        LaunchedEffect(model) {
+            model.notifications.collectLatest { event ->
+                when (event) {
+                    JournalEvent.Failure -> host.showSnackbar(WRITE_ERROR)
+                    is JournalEvent.Deleted -> {
+                        val result = host.showSnackbar("Расход перемещён в архив", "Отменить",
+                            duration = SnackbarDuration.Short)
+                        if (result == SnackbarResult.ActionPerformed) model.restore(event.id)
+                    }
+                }
+            }
+        }
+        var archive by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
         Scaffold(
+            snackbarHost = { SnackbarHost(host) },
             bottomBar = {
-                NavigationBar(containerColor = scheme.surface) {
-                    NavigationBarItem(!inTags, { inTags = false }, { Icon(Icons.AutoMirrored.Filled.List, null) },
+                if (!archive) NavigationBar(containerColor = scheme.surface) {
+                    NavigationBarItem(!inCategories, { inCategories = false }, { Icon(Icons.AutoMirrored.Filled.List, null) },
                         label = { Text("Расходы") })
-                    NavigationBarItem(inTags, { inTags = true }, { Icon(Icons.Default.Star, null) },
-                        label = { Text("Теги") })
+                    NavigationBarItem(inCategories, { inCategories = true }, { Icon(Icons.Default.Star, null) },
+                        label = { Text("Категории") })
                 }
             },
             floatingActionButton = {
-                FloatingActionButton(
-                    onClick = { if (inTags) tags.open() else model.open() },
+                if (!archive) FloatingActionButton(
+                    onClick = { if (inCategories) categories.open() else model.open() },
                     containerColor = scheme.primary, contentColor = scheme.onPrimary
                 ) { Icon(Icons.Default.Add, "Добавить") }
             }
         ) { padding ->
             Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
-                if (inTags) {
-                    Text("Теги", Modifier.padding(vertical = 20.dp), style = MaterialTheme.typography.headlineMedium)
-                    if (directory.isEmpty()) Empty("Создайте первый тег")
+                if (archive) ArchiveScreen(model, directory) { archive = false }
+                else if (inCategories) {
+                    Text("Категории", Modifier.padding(vertical = 20.dp), style = MaterialTheme.typography.headlineMedium)
+                    if (directory.isEmpty()) Empty("Создайте первую категорию")
                     LazyColumn(contentPadding = PaddingValues(bottom = 96.dp)) {
                         items(directory, key = { it.id.value.toString() }) {
-                            Row(Modifier.fillMaxWidth().clickable { tags.open(it) }.padding(vertical = 14.dp)) {
+                            Row(Modifier.fillMaxWidth().clickable { categories.open(it) }.padding(vertical = 14.dp)) {
                                 Label(it)
                             }
                             HorizontalDivider()
                         }
                     }
-                } else JournalScreen(model, directory.associateBy { it.id })
+                } else JournalScreen(model, directory.associateBy { it.id }) { archive = true }
             }
         }
-        if (expense != null || tag != null) {
-            // После смахивания форма тега скрыта. Черновику нужен собственный SheetState.
-            key(tag != null) {
+        if (expense != null || category != null) {
+            // После смахивания форма категории скрыта. Черновику нужен собственный SheetState.
+            key(category != null) {
                 val sheet = rememberModalBottomSheetState(
                     skipPartiallyExpanded = true,
                     confirmValueChange = { target ->
                         target != SheetValue.Hidden ||
-                            (model.form.value?.busy != true && tags.form.value?.busy != true)
+                            (model.form.value?.busy != true && categories.form.value?.busy != true)
                     }
                 )
                 ModalBottomSheet(
-                    onDismissRequest = { if (tag != null) tags.change(null) else model.dismiss() },
+                    onDismissRequest = { if (category != null) categories.change(null) else model.dismiss() },
                     sheetState = sheet
                 ) {
                     val scroll = rememberScrollState()
                     val focus = LocalFocusManager.current
                     val keyboard = LocalSoftwareKeyboardController.current
-                    val error = if (tag != null) tag?.error else expense?.error
+                    val error = if (category != null) category?.error else expense?.error
                     LaunchedEffect(error) {
                         if (error == WRITE_ERROR) {
                             reportFailure()
@@ -104,8 +123,8 @@ fun Notebook(model: JournalModel, tags: TagsModel) {
                     Column(Modifier.fillMaxWidth().imePadding().verticalScroll(scroll)
                         .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        tag?.let { TagEditor(it, tags, model::toggle) }
-                            ?: expense?.let { ExpenseEditor(it, model, directory) { tags.open() } }
+                        category?.let { CategoryEditor(it, categories, model::toggle) }
+                            ?: expense?.let { ExpenseEditor(it, model, directory) { categories.open() } }
                     }
                 }
             }
@@ -121,7 +140,7 @@ private fun Empty(message: String) {
 }
 
 @Composable
-private fun JournalScreen(model: JournalModel, tags: Map<TagId, Tag>) {
+private fun JournalScreen(model: JournalModel, categories: Map<CategoryId, Category>, openArchive: () -> Unit) {
     val month by model.month.collectAsStateWithLifecycle()
     val snapshot by model.journal.collectAsStateWithLifecycle()
     val journal = snapshot?.takeIf { it.first == month }?.second
@@ -130,11 +149,21 @@ private fun JournalScreen(model: JournalModel, tags: Map<TagId, Tag>) {
         IconButton({ model.select(month.minusMonths(1)) }, enabled = month > YearMonth.of(1, 1)) {
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Предыдущий месяц")
         }
-        TextButton({ picker = true }) {
-            Text(month.format(monthFormat).replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.titleLarge)
+        TextButton({ picker = true }, Modifier.weight(1f), contentPadding = PaddingValues(0.dp)) {
+            Text(month.format(monthFormat).replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.titleMedium)
         }
         IconButton({ model.select(month.plusMonths(1)) }, enabled = month < YearMonth.of(9999, 12)) {
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Следующий месяц")
+        }
+        Box {
+            var menu by remember { mutableStateOf(false) }
+            IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Меню расходов") }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(text = { Text("Архив") }, onClick = {
+                    menu = false
+                    openArchive()
+                })
+            }
         }
     }
     if (picker) MonthChoice(month, { picker = false }) { model.select(it ?: model.current()); picker = false }
@@ -149,7 +178,13 @@ private fun JournalScreen(model: JournalModel, tags: Map<TagId, Tag>) {
     }
     if (journal.days.isEmpty()) Empty("Добавьте первый расход")
     key(month) {
-        LazyColumn(Modifier.testTag("journal"), contentPadding = PaddingValues(bottom = 96.dp)) {
+        var opened by remember { mutableStateOf<ExpenseId?>(null) }
+        // Соседи могут ещё двигаться, когда Room уже подтвердил перестановку.
+        // До следующего захвата оставляем последнюю перенесённую строку поверх них.
+        var raised by remember { mutableStateOf<ExpenseId?>(null) }
+        val drag = remember(journal.days) { DayDrag { raised = it } }
+        val list = rememberLazyListState()
+        LazyColumn(Modifier.testTag("journal"), state = list, contentPadding = PaddingValues(bottom = 96.dp)) {
             journal.days.forEach { day ->
                 item {
                     Row(Modifier.fillMaxWidth().padding(top = 22.dp, bottom = 6.dp),
@@ -160,30 +195,20 @@ private fun JournalScreen(model: JournalModel, tags: Map<TagId, Tag>) {
                     }
                     HorizontalDivider()
                 }
-                items(day.entries, key = { it.id.value.toString() }) { entry ->
-                    Entry(entry, tags) { model.open(entry) }
+                val entries = drag.preview?.takeIf { it.date == day.date }?.entries ?: day.entries
+                itemsIndexed(entries, key = { _, entry -> entry.id.value.toString() }) { index, entry ->
+                    Entry(entry, categories, day, index, list, drag, model, raised == entry.id,
+                        opened == entry.id, { opened = if (it) entry.id else null },
+                        // Модификатор остаётся у строки на всём протяжении жеста.
+                        // За указателем она следует напрямую, плавно сдвигаются только соседи.
+                        Modifier.animateItem(
+                            // snap сохраняет узел анимации, когда placementSpec отключён.
+                            fadeInSpec = snap(), fadeOutSpec = null,
+                            placementSpec = if (drag.id == entry.id) null else spring(stiffness = 400f)
+                        ))
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun Entry(entry: Expense, tags: Map<TagId, Tag>, edit: () -> Unit) {
-    val amount = "${entry.money.kopecks.toBigInteger().rubles()} ₽"
-    val stacked = amount.length > 12 || androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.3f
-    Column(Modifier.fillMaxWidth().clickable(onClick = edit).padding(vertical = 12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(entry.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (entry.tags.isNotEmpty()) {
-                Row(Modifier.weight(1f).testTag("ribbon-${entry.name}").horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    entry.tags.mapNotNull(tags::get).sortedBy { it.name }.forEach { Label(it) }
-                }
-            }
-            if (!stacked) Text(amount, fontWeight = FontWeight.Medium)
-        }
-        if (stacked) Text(amount, Modifier.align(Alignment.End), fontWeight = FontWeight.Medium)
     }
 }
 

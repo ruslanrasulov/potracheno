@@ -9,8 +9,8 @@ import kotlinx.coroutines.flow.*
 import ru.potracheno.BuildConfig
 import ru.potracheno.expenses.application.*
 import ru.potracheno.expenses.domain.*
-import ru.potracheno.tags.application.*
-import ru.potracheno.tags.domain.*
+import ru.potracheno.categories.application.*
+import ru.potracheno.categories.domain.*
 import java.math.BigInteger
 import java.time.*
 import java.time.format.DateTimeFormatter
@@ -33,11 +33,18 @@ internal fun reportFailure() {
     if (BuildConfig.DEBUG) Log.w("Potracheno", "storage E_WRITE")
 }
 
+sealed interface JournalEvent {
+    data class Deleted(val id: ExpenseId) : JournalEvent
+    data object Failure : JournalEvent
+}
+
+data class ArchiveRequest(val query: String = "", val filters: ArchiveFilters = ArchiveFilters())
+data class FilterDraft(val filters: ArchiveFilters, val error: Bound? = null)
+
 data class ExpenseForm(
     val draft: Draft,
     val date: String = draft.date.format(dateFormat),
     val busy: Boolean = false,
-    val confirmation: Boolean = false,
     val invalid: InvalidFields? = null,
     val dateError: Boolean = false,
     val error: String? = null
@@ -53,6 +60,26 @@ class JournalModel @Inject constructor(private val expenses: Expenses) : ViewMod
         expenses.journal(month).map { month to it }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
+    private val request = MutableStateFlow(ArchiveRequest())
+    val archiveRequest = request.asStateFlow()
+    val archive = request.flatMapLatest { current ->
+        expenses.archive(current.query, current.filters).map { current to it }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(0, 0), null)
+    private val filters = MutableStateFlow<FilterDraft?>(null)
+    val filterDraft = filters.asStateFlow()
+
+    fun query(text: String) { request.update { it.copy(query = text) } }
+    fun draft(value: ArchiveFilters?) { filters.value = value?.let { FilterDraft(it) } }
+    fun applyFilters(value: ArchiveFilters) {
+        try {
+            value.criteria("", ZoneOffset.UTC)
+            request.update { it.copy(filters = value) }
+            draft(null)
+        } catch (e: InvalidBound) {
+            filters.value = FilterDraft(value, e.field)
+        }
+    }
+
     private val editing = MutableStateFlow<ExpenseForm?>(null)
     val form = editing.asStateFlow()
     private val matches = MutableStateFlow<List<Expense>>(emptyList())
@@ -63,7 +90,7 @@ class JournalModel @Inject constructor(private val expenses: Expenses) : ViewMod
 
     fun open(item: Expense? = null) {
         val draft = if (item == null) Draft(expenses.today()) else Draft(
-            item.expenseDate, item.money.kopecks.toBigInteger().rubles(false), item.name, item.tags, item
+            item.expenseDate, item.money.kopecks.toBigInteger().rubles(false), item.name, item.categories, item
         )
         editing.value = ExpenseForm(draft)
     }
@@ -98,28 +125,53 @@ class JournalModel @Inject constructor(private val expenses: Expenses) : ViewMod
     fun choose(item: Expense) {
         val old = editing.value ?: return
         resetSearch()
-        change(old.copy(draft = old.draft.copy(name = item.name, tags = item.tags)))
+        change(old.copy(draft = old.draft.copy(name = item.name, categories = item.categories)))
     }
 
-    fun toggle(id: TagId) {
+    fun toggle(id: CategoryId) {
         val old = editing.value ?: return
-        val ids = old.draft.tags
-        change(old.copy(draft = old.draft.copy(tags = if (id in ids) ids - id else ids + id)))
+        val ids = old.draft.categories
+        change(old.copy(draft = old.draft.copy(categories = if (id in ids) ids - id else ids + id)))
     }
 
-    fun submit(delete: Boolean = false) {
+    private val events = kotlinx.coroutines.channels.Channel<JournalEvent>(kotlinx.coroutines.channels.Channel.BUFFERED)
+    val notifications = events.receiveAsFlow()
+
+    private fun write(onFailure: () -> Unit = {}, operation: suspend () -> Unit) {
+        viewModelScope.launch {
+            try {
+                operation()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                onFailure()
+                reportFailure()
+                events.send(JournalEvent.Failure)
+            }
+        }
+    }
+
+    fun delete(id: ExpenseId) = write {
+        expenses.delete(id)
+        events.send(JournalEvent.Deleted(id))
+    }
+
+    fun restore(id: ExpenseId) = write { expenses.restore(id) }
+    fun reorder(date: LocalDate, ids: List<ExpenseId>, onFailure: () -> Unit = {}) =
+        write(onFailure) { expenses.reorder(date, ids) }
+
+    fun submit() {
         val old = editing.value ?: return
         if (old.busy) return
         val date = runCatching { LocalDate.parse(old.date, dateFormat) }.getOrNull()
-        if (!delete && (date == null || date.year !in 1..9999)) {
+        if (date == null || date.year !in 1..9999) {
             editing.value = old.copy(dateError = true)
             return
         }
-        editing.value = old.copy(busy = true, confirmation = false)
+        editing.value = old.copy(busy = true)
         viewModelScope.launch {
             try {
-                if (delete) expenses.delete(checkNotNull(old.draft.original).id)
-                else expenses.save(old.draft.copy(date = checkNotNull(date)))
+                expenses.save(old.draft.copy(date = date))
                 resetSearch()
                 editing.value = null
             } catch (e: CancellationException) {
@@ -127,44 +179,44 @@ class JournalModel @Inject constructor(private val expenses: Expenses) : ViewMod
             } catch (e: InvalidFields) {
                 editing.value = old.copy(invalid = e)
             } catch (_: Exception) {
-                editing.value = old.copy(confirmation = false, error = WRITE_ERROR)
+                editing.value = old.copy(error = WRITE_ERROR)
             }
         }
     }
 }
 
-data class TagForm(
-    val id: TagId? = null,
+data class CategoryForm(
+    val id: CategoryId? = null,
     val name: String = "",
-    val color: TagColor = TagColor.GREEN,
+    val color: CategoryColor = CategoryColor.GREEN,
     val busy: Boolean = false,
     val links: Int? = null,
     val error: String? = null
 )
 
 @HiltViewModel
-class TagsModel @Inject constructor(private val tags: Tags) : ViewModel() {
-    val directory = tags.all().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    private val editing = MutableStateFlow<TagForm?>(null)
+class CategoriesModel @Inject constructor(private val categories: Categories) : ViewModel() {
+    val directory = categories.all().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val editing = MutableStateFlow<CategoryForm?>(null)
     val form = editing.asStateFlow()
 
-    fun open(tag: Tag? = null) {
-        editing.value = if (tag == null) TagForm() else TagForm(tag.id, tag.name, tag.color)
+    fun open(category: Category? = null) {
+        editing.value = if (category == null) CategoryForm() else CategoryForm(category.id, category.name, category.color)
     }
 
-    fun change(value: TagForm?) {
+    fun change(value: CategoryForm?) {
         if (editing.value?.busy != true) editing.value = value?.copy(error = null)
     }
 
-    fun confirm() = write { it.copy(links = tags.count(checkNotNull(it.id))) }
+    fun confirm() = write { it.copy(links = categories.count(checkNotNull(it.id))) }
 
-    fun submit(onSaved: (TagId) -> Unit) = write {
-        if (it.links != null) tags.delete(checkNotNull(it.id))
-        else onSaved(tags.save(it.id, it.name, it.color).id)
+    fun submit(onSaved: (CategoryId) -> Unit) = write {
+        if (it.links != null) categories.delete(checkNotNull(it.id))
+        else onSaved(categories.save(it.id, it.name, it.color).id)
         null
     }
 
-    private fun write(operation: suspend (TagForm) -> TagForm?) {
+    private fun write(operation: suspend (CategoryForm) -> CategoryForm?) {
         val old = editing.value ?: return
         if (old.busy) return
         editing.value = old.copy(busy = true)

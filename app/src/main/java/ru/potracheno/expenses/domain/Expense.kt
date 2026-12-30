@@ -1,7 +1,7 @@
 package ru.potracheno.expenses.domain
 
-import ru.potracheno.tags.domain.TagId
-import ru.potracheno.tags.domain.nameKey
+import ru.potracheno.categories.domain.CategoryId
+import ru.potracheno.categories.domain.nameKey
 import java.math.BigInteger
 import java.time.Instant
 import java.time.LocalDate
@@ -29,10 +29,11 @@ data class Expense(
     val name: String,
     val money: Money,
     val expenseDate: LocalDate,
-    val tags: Set<TagId>,
+    val categories: Set<CategoryId>,
     val createdAt: Instant,
     val updatedAt: Instant,
-    val insertionOrder: Long = 0
+    val insertionOrder: Long = 0,
+    val dayPosition: Int = 0
 ) {
     init { require(name.isNotBlank() && name == name.trim()) }
 }
@@ -43,7 +44,7 @@ data class Day(val date: LocalDate, val entries: List<Expense>) {
 
 class Journal(entries: List<Expense>) {
     val days = entries.distinctBy { it.id }.groupBy { it.expenseDate }
-        .toSortedMap(reverseOrder()).map { Day(it.key, it.value) }
+        .toSortedMap(reverseOrder()).map { Day(it.key, it.value.sortedBy(Expense::dayPosition)) }
     val total: BigInteger = days.sumOf { it.total }
 }
 

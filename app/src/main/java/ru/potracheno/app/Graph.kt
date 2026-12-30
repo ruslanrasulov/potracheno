@@ -11,7 +11,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import ru.potracheno.adapter.out.*
 import ru.potracheno.expenses.application.*
-import ru.potracheno.tags.application.*
+import ru.potracheno.categories.application.*
 import java.time.Clock
 import java.time.ZoneId
 import javax.inject.Singleton
@@ -28,8 +28,8 @@ object Graph {
 
     @Provides fun clock(): Clock = Clock.systemUTC()
     @Provides fun expenseStore(store: RoomExpenses): ExpenseStore = store
-    @Provides fun tagStore(store: RoomTags): TagStore = store
+    @Provides fun categoryStore(store: RoomCategories): CategoryStore = store
     @Provides fun expenses(store: ExpenseStore, clock: Clock): Expenses =
         ManageExpenses(store, clock, ZoneId::systemDefault)
-    @Provides fun tags(store: TagStore, clock: Clock): Tags = ManageTags(store, clock)
+    @Provides fun categories(store: CategoryStore, clock: Clock): Categories = ManageCategories(store, clock)
 }

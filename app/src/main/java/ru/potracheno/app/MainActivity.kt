@@ -11,11 +11,11 @@ import ru.potracheno.adapter.`in`.*
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
     val journal by viewModels<JournalModel>()
-    val tags by viewModels<TagsModel>()
+    val categories by viewModels<CategoriesModel>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent { Notebook(journal, tags) }
+        setContent { Notebook(journal, categories) }
     }
 }

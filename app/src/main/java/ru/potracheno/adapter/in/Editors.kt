@@ -18,7 +18,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ru.potracheno.expenses.domain.*
-import ru.potracheno.tags.domain.*
+import ru.potracheno.categories.domain.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -54,7 +54,7 @@ private fun Actions(create: Boolean, enabled: Boolean, save: () -> Unit, remove:
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ExpenseEditor(state: ExpenseForm, model: JournalModel, directory: List<Tag>, createTag: () -> Unit) {
+fun ExpenseEditor(state: ExpenseForm, model: JournalModel, directory: List<Category>, createCategory: () -> Unit) {
     val draft = state.draft
     val enabled = !state.busy
     val create = draft.original == null
@@ -99,7 +99,7 @@ fun ExpenseEditor(state: ExpenseForm, model: JournalModel, directory: List<Tag>,
                     Text(item.name, Modifier.weight(1f), color = MaterialTheme.colorScheme.primary)
                     Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        directory.filter { it.id in item.tags }.forEach { Label(it) }
+                        directory.filter { it.id in item.categories }.forEach { Label(it) }
                     }
                 }
             }
@@ -111,16 +111,16 @@ fun ExpenseEditor(state: ExpenseForm, model: JournalModel, directory: List<Tag>,
     )
     if (state.dateError) Text("Проверьте дату", color = MaterialTheme.colorScheme.error)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        directory.forEach { tag ->
-            val selected = tag.id in draft.tags
-            FilterChip(selected, { model.toggle(tag.id) }, label = { Label(tag) }, enabled = enabled,
+        directory.forEach { category ->
+            val selected = category.id in draft.categories
+            FilterChip(selected, { model.toggle(category.id) }, label = { Label(category) }, enabled = enabled,
                 leadingIcon = if (selected) {{ Icon(Icons.Default.Check, "Выбрано", Modifier.size(16.dp)) }} else null)
         }
-        TextButton(createTag, enabled = enabled) { Text("+ Тег") }
+        TextButton(createCategory, enabled = enabled) { Text("+ Категория") }
     }
-    Actions(create, enabled, { model.submit() }, "Удалить расход") { model.change(state.copy(confirmation = true)) }
-    if (state.confirmation) Confirm("Удалить расход «${draft.original?.name}»?",
-        { model.change(state.copy(confirmation = false)) }, { model.submit(delete = true) })
+    Button(model::submit, Modifier.fillMaxWidth(), enabled = enabled) {
+        Text(if (create) "Добавить" else "Сохранить")
+    }
 }
 
 private val colors = listOf("Красный", "Оранжевый", "Жёлтый", "Зелёный", "Синий", "Фиолетовый",
@@ -128,17 +128,17 @@ private val colors = listOf("Красный", "Оранжевый", "Жёлты�
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun TagEditor(state: TagForm, model: TagsModel, onSaved: (TagId) -> Unit) {
+fun CategoryEditor(state: CategoryForm, model: CategoriesModel, onSaved: (CategoryId) -> Unit) {
     val enabled = !state.busy
     val create = state.id == null
-    Heading(if (create) "Новый тег" else "Изменить тег", enabled) { model.change(null) }
+    Heading(if (create) "Новая категория" else "Изменить категорию", enabled) { model.change(null) }
     OutlinedTextField(
-        state.name, { model.change(state.copy(name = it)) }, Modifier.fillMaxWidth().testTag("tag-name"),
-        enabled = enabled, label = { Text("Название тега") }, singleLine = true, isError = state.error != null
+        state.name, { model.change(state.copy(name = it)) }, Modifier.fillMaxWidth().testTag("category-name"),
+        enabled = enabled, label = { Text("Название категории") }, singleLine = true, isError = state.error != null
     )
     state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     FlowRow {
-        TagColor.entries.forEach { color ->
+        CategoryColor.entries.forEach { color ->
             val ink = color.ink(MaterialTheme.colorScheme.background.luminance() < 0.5f)
             IconToggleButton(state.color == color, { model.change(state.copy(color = color)) },
                 Modifier.semantics { contentDescription = colors[color.ordinal] }, enabled = enabled) {
@@ -148,7 +148,7 @@ fun TagEditor(state: TagForm, model: TagsModel, onSaved: (TagId) -> Unit) {
             }
         }
     }
-    Actions(create, enabled, { model.submit(onSaved) }, "Удалить тег", model::confirm)
+    Actions(create, enabled, { model.submit(onSaved) }, "Удалить категорию", model::confirm)
     state.links?.let {
         Confirm("Связанных расходов: $it. Расходы сохранятся.",
             { model.change(state.copy(links = null)) }, { model.submit(onSaved) })

@@ -18,7 +18,7 @@ class LaunchTest {
     private fun plus() = ui.onNodeWithContentDescription("Добавить").performClick()
     private fun visible(text: String) = ui.onNodeWithText(text).assertIsDisplayed()
     private fun close() = ui.onNodeWithContentDescription("Закрыть").performClick()
-    private fun tags() = ui.onNodeWithText("Теги").performClick()
+    private fun categories() = ui.onNodeWithText("Категории").performClick()
 
     private fun step(name: String, action: () -> Unit) {
         try {
@@ -33,14 +33,14 @@ class LaunchTest {
             val format = DateTimeFormatter.ofPattern("LLLL uuuu", Locale.forLanguageTag("ru"))
             visible(YearMonth.now().format(format).replaceFirstChar { it.uppercase() })
             visible("Расходы")
-            visible("Теги")
+            visible("Категории")
         }
         step("Когда нажата кнопка добавления") { plus() }
         step("Тогда открыта форма расхода") {
             visible("Новый расход")
             close()
         }
-        step("Когда в Тегах нажата кнопка добавления") { tags(); plus() }
-        step("Тогда открыта форма тега") { visible("Новый тег") }
+        step("Когда в Категориях нажата кнопка добавления") { categories(); plus() }
+        step("Тогда открыта форма категории") { visible("Новая категория") }
     }
 }

@@ -6,8 +6,8 @@ import org.junit.Assert.*
 import org.junit.Test
 import ru.potracheno.expenses.application.*
 import ru.potracheno.expenses.domain.*
-import ru.potracheno.tags.application.*
-import ru.potracheno.tags.domain.*
+import ru.potracheno.categories.application.*
+import ru.potracheno.categories.domain.*
 import java.time.*
 import java.util.UUID
 
@@ -17,39 +17,119 @@ class CoreTest {
     private val day = LocalDate.of(2024, 2, 29)
     private var zone = ZoneOffset.ofHours(3)
     private val records = mutableMapOf<ExpenseId, Expense>()
-    private val directory = mutableMapOf<TagId, Tag>()
+    private val directory = mutableMapOf<CategoryId, Category>()
     private var fail = false
 
-    private val store = object : ExpenseStore {
-        override fun between(start: LocalDate, endExclusive: LocalDate) =
-            flowOf(records.values.filter { it.expenseDate >= start && it.expenseDate < endExclusive })
+    private val hidden = mutableSetOf<ExpenseId>()
+    private fun order(date: LocalDate) = DayOrder(records.values.filter { it.expenseDate == date }
+        .sortedBy { it.dayPosition }.map { DaySlot(it.id, it.id in hidden) })
 
-        override fun matching(prefix: String) = flowOf(records.values.filter { it.name.nameKey().startsWith(prefix) })
+    private fun place(ids: List<ExpenseId>) = ids.forEachIndexed { index, id ->
+        records[id] = records.getValue(id).copy(dayPosition = index)
+    }
+
+    private val store = object : ExpenseStore {
+        override fun archived(criteria: ArchiveCriteria) = flowOf(hidden.map { ArchivedExpense(records.getValue(it), now) })
+        override fun between(start: LocalDate, endExclusive: LocalDate) =
+            flowOf(records.values.filter { it.id !in hidden && it.expenseDate >= start && it.expenseDate < endExclusive })
+
+        override fun matching(prefix: String) = flowOf(records.values.filter { it.id !in hidden && it.name.nameKey().startsWith(prefix) })
         override suspend fun put(expense: Expense, creating: Boolean) {
             check(!fail)
             assertEquals(creating, expense.id !in records)
-            records[expense.id] = if (creating) expense.copy(insertionOrder = records.size + 1L) else expense
+            val previous = records[expense.id]
+            if (previous != null && previous.expenseDate != expense.expenseDate)
+                place(order(previous.expenseDate).without(expense.id))
+            records[expense.id] = expense.copy(insertionOrder = previous?.insertionOrder ?: records.size + 1L,
+                dayPosition = order(expense.expenseDate).positionFor(expense.id))
+        }
+        override suspend fun reorder(date: LocalDate, visible: List<ExpenseId>) = place(order(date).reorder(visible))
+        override suspend fun restore(id: ExpenseId, at: Instant) {
+            assertEquals(now, at)
+            hidden.remove(id)
         }
         override suspend fun remove(id: ExpenseId, at: Instant) {
             assertEquals(now, at)
-            records.remove(id)
+            hidden.add(id)
         }
     }
     private val expenses = ManageExpenses(store, clock) { zone }
-    private val tags = ManageTags(object : TagStore {
+    private val categories = ManageCategories(object : CategoryStore {
         override fun observe() = flowOf(directory.values.toList())
-        override suspend fun count(id: TagId) = records.values.count { id in it.tags }
-        override suspend fun put(tag: Tag, creating: Boolean) {
-            assertEquals(creating, tag.id !in directory)
-            if (directory.values.any { it.id != tag.id && it.name.nameKey() == tag.name.nameKey() })
+        override suspend fun count(id: CategoryId) = records.values.count { id in it.categories }
+        override suspend fun put(category: Category, creating: Boolean) {
+            assertEquals(creating, category.id !in directory)
+            if (directory.values.any { it.id != category.id && it.name.nameKey() == category.name.nameKey() })
                 throw DuplicateName()
-            directory[tag.id] = tag
+            directory[category.id] = category
         }
-        override suspend fun remove(id: TagId, at: Instant) {
+        override suspend fun remove(id: CategoryId, at: Instant) {
             assertEquals(now, at)
             directory.remove(id)
         }
     }, clock)
+
+    @Test fun positionsAndRestoration() = runBlocking {
+        suspend fun entries() = expenses.journal(YearMonth.from(day)).first().days.single().entries
+        val draft = Draft(day, "1", "Чай")
+        repeat(4) { expenses.save(draft) }
+        val ids = entries().map { it.id }
+        for (pair in listOf(ids.slice(1..2), ids.slice(1..2).reversed())) {
+            expenses.delete(ids[1])
+            expenses.delete(ids[2])
+            assertEquals("200", Day(day, entries()).total.toString())
+            assertTrue(runCatching { expenses.reorder(day, ids) }.isFailure)
+            pair.forEach { expenses.restore(it); expenses.restore(it) }
+            assertEquals(ids, entries().map { it.id })
+        }
+        assertTrue(runCatching { expenses.reorder(day.plusDays(1), ids) }.isFailure)
+        assertTrue(runCatching { expenses.reorder(day, ids.dropLast(1) + ids.first()) }.isFailure)
+        expenses.delete(ids[1])
+        repeat(2) { expenses.reorder(day, listOf(ids[3], ids[2], ids[0])) }
+        expenses.restore(ids[1])
+        assertEquals(listOf(ids[3], ids[1], ids[2], ids[0]), entries().map { it.id })
+        assertEquals(ids[3], expenses.search("ч").first().single().id)
+        assertEquals("400", Day(day, entries()).total.toString())
+        ids.forEach { expenses.delete(it) }
+        expenses.save(draft)
+        assertEquals(4, entries().single().dayPosition)
+        expenses.restore(ids[0])
+        assertEquals(listOf(3, 4), entries().map { it.dayPosition })
+    }
+
+    @Test fun archiveBounds() = runBlocking {
+        fun criteria(vararg fields: Pair<Bound, String>) = ArchiveFilters(fields.toMap()).criteria(" 250,5 ", zone)
+        val empty = criteria()
+        assertNull(empty.min)
+        assertNull(empty.boughtTo)
+        assertNull(empty.deletedBefore)
+        assertEquals(25050L, empty.exactKopecks)
+        assertEquals("офе", ArchiveFilters().criteria(" ОФЕ ", zone).substring)
+        for (invalid in listOf("1,005", "92233720368547758.08", "-1", "0")) {
+            assertThrows(InvalidBound::class.java) { criteria(Bound.MIN to invalid) }
+        }
+        for (invalid in listOf("31.02.2025", "01.01.0000", "01.01.+10000", "вчера")) {
+            assertThrows(InvalidBound::class.java) { criteria(Bound.BOUGHT_FROM to invalid) }
+        }
+        val lower = mapOf(Bound.MIN to "100", Bound.BOUGHT_FROM to "31.12.2025", Bound.DELETED_FROM to "31.12.2025")
+        val upper = mapOf(Bound.MAX to "100", Bound.BOUGHT_TO to "31.12.2025", Bound.DELETED_TO to "31.12.2025")
+        assertNull(ArchiveFilters(lower).criteria("", zone).max)
+        assertNull(ArchiveFilters(upper).criteria("", zone).min)
+        assertEquals(Instant.parse("2025-12-31T21:00:00Z"), ArchiveFilters(lower + upper).criteria("", zone).deletedBefore)
+        for (bound in upper.keys) {
+            val invalid = upper + (bound to if (bound == Bound.MAX) "99" else "30.12.2025")
+            val error = assertThrows(InvalidBound::class.java) { ArchiveFilters(lower + invalid).criteria("", zone) }
+            assertEquals(bound, error.field)
+        }
+        val summer = ArchiveFilters(mapOf(Bound.DELETED_FROM to "30.03.2025", Bound.DELETED_TO to "30.03.2025"))
+            .criteria("", ZoneId.of("Europe/Berlin"))
+        assertEquals(23, Duration.between(summer.deletedFrom, summer.deletedBefore).toHours())
+        expenses.save(Draft(day, "1", "Чай"))
+        expenses.delete(records.keys.single())
+        assertEquals(now, expenses.archive("", ArchiveFilters()).first().entries.single().deletedAt)
+        zone = ZoneOffset.UTC
+        assertEquals(zone, expenses.archive("", ArchiveFilters()).first().zone)
+    }
 
     @Test fun amounts() {
         mapOf("391" to 39100L, "1250,5" to 125050L, "1250.50" to 125050L,
@@ -60,31 +140,31 @@ class CoreTest {
         assertThrows(IllegalArgumentException::class.java) { Money(0) }
     }
 
-    @Test fun namesAndTags() = runBlocking {
-        val food = tags.save(null, " Еда ", TagColor.GREEN)
+    @Test fun namesAndCategories() = runBlocking {
+        val food = categories.save(null, " Еда ", CategoryColor.GREEN)
         assertEquals(4, food.id.value.version())
         assertEquals("Еда", food.name)
         assertEquals("еда", " еДА ".nameKey())
-        val home = tags.save(null, "Дом", TagColor.RED)
+        val home = categories.save(null, "Дом", CategoryColor.RED)
         assertNotEquals(food.id, home.id)
-        assertTrue(runCatching { tags.save(null, " ", TagColor.BLUE) }.exceptionOrNull() is EmptyName)
-        assertTrue(runCatching { tags.save(null, " еДА ", TagColor.RED) }.exceptionOrNull() is DuplicateName)
-        assertTrue(runCatching { tags.save(home.id, "еда", TagColor.RED) }.exceptionOrNull() is DuplicateName)
+        assertTrue(runCatching { categories.save(null, " ", CategoryColor.BLUE) }.exceptionOrNull() is EmptyName)
+        assertTrue(runCatching { categories.save(null, " еДА ", CategoryColor.RED) }.exceptionOrNull() is DuplicateName)
+        assertTrue(runCatching { categories.save(home.id, "еда", CategoryColor.RED) }.exceptionOrNull() is DuplicateName)
         assertEquals(home, directory[home.id])
-        assertEquals(food.id, tags.save(food.id, "ЕДА", TagColor.BLUE).id)
-        assertEquals(2, tags.all().first().size)
+        assertEquals(food.id, categories.save(food.id, "ЕДА", CategoryColor.BLUE).id)
+        assertEquals(2, categories.all().first().size)
         assertThrows(IllegalArgumentException::class.java) { food.copy(name = " ") }
         assertThrows(IllegalArgumentException::class.java) { food.copy(name = " Еда") }
         val selection = setOf(home.id, food.id, home.id)
         expenses.save(Draft(day, "10", " Чай ", selection))
-        assertEquals(2, records.values.single().tags.size)
-        assertEquals(1, tags.count(home.id))
-        tags.delete(home.id)
-        assertEquals(food.id, tags.all().first().single().id)
+        assertEquals(2, records.values.single().categories.size)
+        assertEquals(1, categories.count(home.id))
+        categories.delete(home.id)
+        assertEquals(food.id, categories.all().first().single().id)
     }
 
     @Test fun exactTotalsAndDates() = runBlocking {
-        val draft = Draft(day, "92233720368547758,07", "Чай", setOf(TagId(), TagId()))
+        val draft = Draft(day, "92233720368547758,07", "Чай", setOf(CategoryId(), CategoryId()))
         repeat(2) { expenses.save(draft) }
         val entries = records.values.toList()
         assertNotEquals(entries[0].id, entries[1].id)
@@ -120,14 +200,14 @@ class CoreTest {
         assertThrows(IllegalArgumentException::class.java) { old.copy(name = "") }
         assertThrows(IllegalArgumentException::class.java) { old.copy(name = " Чай") }
         val later = ManageExpenses(store, Clock.offset(clock, Duration.ofSeconds(2))) { zone }
-        val edit = draft.copy(original = old, tags = setOf(TagId()), amount = "1")
+        val edit = draft.copy(original = old, categories = setOf(CategoryId()), amount = "1")
         assertEquals(old, records.values.single())
         fail = true
         assertTrue(runCatching { later.save(edit) }.isFailure)
         assertEquals(old, records.values.single())
         fail = false
         later.save(edit)
-        assertEquals(old.copy(money = Money(100), tags = edit.tags, updatedAt = now.plusSeconds(2)), records.values.single())
+        assertEquals(old.copy(money = Money(100), categories = edit.categories, updatedAt = now.plusSeconds(2)), records.values.single())
         for ((amount, name) in listOf("" to " ", "0" to "Чай", "1" to " ")) {
             val error = runCatching { expenses.save(Draft(day, amount, name)) }.exceptionOrNull() as InvalidFields
             assertEquals(amount != "1", error.amount)
@@ -137,10 +217,10 @@ class CoreTest {
     }
 
     @Test fun latestMatch() = runBlocking {
-        val first = Draft(day, "1", "Лавка", setOf(TagId()))
+        val first = Draft(day, "1", "Лавка", setOf(CategoryId()))
         expenses.save(first)
         val old = records.values.single()
-        expenses.save(first.copy(name = "ЛАВКА", tags = emptySet()))
+        expenses.save(first.copy(name = "ЛАВКА", categories = emptySet()))
         val latest = records.values.last()
         expenses.save(first.copy(date = day.minusDays(1)))
         expenses.save(first.copy(name = "Лавка книг"))
@@ -148,12 +228,12 @@ class CoreTest {
         val results = expenses.search(" лав ").first()
         assertEquals(2, results.size)
         assertEquals(latest, results.last())
-        assertEquals(0L, Expense(old.id, old.name, old.money, day, old.tags, now, now).insertionOrder)
+        assertEquals(0L, Expense(old.id, old.name, old.money, day, old.categories, now, now).insertionOrder)
         val high = old.copy(id = ExpenseId(UUID(99, 99)))
         val low = latest.copy(id = ExpenseId(UUID(0, 0)))
         assertEquals(low, suggestions(listOf(high, low)).single())
         expenses.delete(latest.id)
-        assertEquals(first.tags, expenses.search("ЛАВ").first().last().tags)
+        assertEquals(first.categories, expenses.search("ЛАВ").first().last().categories)
         assertTrue(expenses.search(" ").first().isEmpty())
         assertTrue(expenses.search("ав").first().isEmpty())
     }

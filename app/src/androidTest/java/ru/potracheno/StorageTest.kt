@@ -16,8 +16,8 @@ import org.junit.runner.RunWith
 import ru.potracheno.adapter.out.*
 import ru.potracheno.expenses.application.*
 import ru.potracheno.expenses.domain.*
-import ru.potracheno.tags.application.*
-import ru.potracheno.tags.domain.*
+import ru.potracheno.categories.application.*
+import ru.potracheno.categories.domain.*
 import java.time.*
 import java.util.UUID
 
@@ -35,7 +35,7 @@ class StorageTest {
     private val dao get() = db.dao()
     private val store get() = RoomExpenses(db)
     private val expenses get() = ManageExpenses(store, clock) { zone }
-    private val tags get() = ManageTags(RoomTags(db), clock)
+    private val categories get() = ManageCategories(RoomCategories(db), clock)
 
     @Before fun open() {
         db = Room.databaseBuilder(context, JournalDatabase::class.java, file).build()
@@ -51,20 +51,51 @@ class StorageTest {
         context.deleteDatabase(file)
     }
 
-    @Test fun emptyInstallAndPalette() = runBlocking {
-        assertTrue(tags.all().first().isEmpty())
-        assertTrue(expenses.journal(month).first().days.isEmpty())
-        val palette = TagColor.entries.map { tags.save(null, it.name, it) }
+    @Test fun freshSchemaAndReopen() = runBlocking {
+        val sql = db.openHelper.writableDatabase
+        assertEquals(2, sql.version)
+        sql.query("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('tag','expense_tag')").use {
+            assertFalse(it.moveToFirst())
+        }
+        val old = categories.save(null, "Дом", CategoryColor.BLUE)
+        expenses.save(draft.copy(categories = setOf(old.id)))
+        val first = augustAfterRestart()
+        expenses.delete(first.id)
+        categories.delete(old.id)
+        val active = categories.save(null, "Дом", CategoryColor.RED)
+        expenses.save(draft.copy(name = "Лампа", categories = setOf(active.id)))
+        expenses.save(draft.copy(name = "Книга"))
+        expenses.save(draft.copy(date = day.plusDays(1)))
+        val rows = expenses.journal(month).first().days.flatMap { it.entries }
+        val key = first.id.value.toString()
+        val archived = dao.expense(key)!!
         restart()
-        assertEquals(palette.toSet(), tags.all().first().toSet())
-        palette.forEach { assertEquals(it.color.name, dao.tag(it.id.value.toString())!!.color) }
-        assertTrue(runCatching { tags.save(null, " green ", TagColor.RED) }.exceptionOrNull() is DuplicateName)
-        assertEquals(12, tags.all().first().size)
+        val journal = expenses.journal(month).first()
+        assertEquals(listOf("Чай", "Лампа", "Книга"), rows.map { it.name })
+        assertEquals(rows, journal.days.flatMap { it.entries })
+        assertEquals("9000", journal.total.toString())
+        assertEquals(setOf(active.id), expenses.search("лам").first().single().categories)
+        assertEquals(archived, dao.expense(key))
+        assertEquals(now.toEpochMilli(), archived.deletedAt)
+        assertEquals(listOf(Link(key, old.id.value.toString())), dao.links(key))
+        assertEquals(listOf(active), categories.all().first())
+        db.openHelper.writableDatabase.query("PRAGMA foreign_key_check").use { assertFalse(it.moveToFirst()) }
+    }
+
+    @Test fun emptyInstallAndPalette() = runBlocking {
+        assertTrue(categories.all().first().isEmpty())
+        assertTrue(expenses.journal(month).first().days.isEmpty())
+        val palette = CategoryColor.entries.map { categories.save(null, it.name, it) }
+        restart()
+        assertEquals(palette.toSet(), categories.all().first().toSet())
+        palette.forEach { assertEquals(it.color.name, dao.category(it.id.value.toString())!!.color) }
+        assertTrue(runCatching { categories.save(null, " green ", CategoryColor.RED) }.exceptionOrNull() is DuplicateName)
+        assertEquals(12, categories.all().first().size)
     }
 
     @Test fun atomicEditAndTransfer() = runBlocking {
-        val food = tags.save(null, "Еда", TagColor.GREEN)
-        expenses.save(draft.copy(tags = setOf(food.id)))
+        val food = categories.save(null, "Еда", CategoryColor.GREEN)
+        expenses.save(draft.copy(categories = setOf(food.id)))
         val august = expenses.journal(month)
         val old = august.first().days.single().entries.single()
         val key = old.id.value.toString()
@@ -75,7 +106,7 @@ class StorageTest {
         zone = ZoneOffset.UTC
         clock = Clock.offset(clock, Duration.ofSeconds(1))
         val edit = draft.copy(original = old, date = day.minusDays(1), amount = "42")
-        val failure = runCatching { expenses.save(edit.copy(tags = setOf(TagId()))) }.exceptionOrNull()
+        val failure = runCatching { expenses.save(edit.copy(categories = setOf(CategoryId()))) }.exceptionOrNull()
         assertTrue(failure.toString(), failure is SQLiteConstraintException)
         restart()
         assertEquals(old, augustAfterRestart())
@@ -86,7 +117,7 @@ class StorageTest {
         assertTrue(after.first().days.isEmpty())
         val cleared = async { withTimeout(10000) { before.first { it.days.isEmpty() } } }
         val added = async { withTimeout(10000) { after.first { it.days.isNotEmpty() } } }
-        expenses.save(edit.copy(tags = setOf(food.id)))
+        expenses.save(edit.copy(categories = setOf(food.id)))
         assertTrue(cleared.await().days.isEmpty())
         val changed = added.await().days.single().entries.single()
         assertEquals(old.copy(money = Money(4200), expenseDate = day.minusDays(1), updatedAt = clock.instant()), changed)
@@ -97,73 +128,167 @@ class StorageTest {
     private suspend fun augustAfterRestart() = expenses.journal(month).first().days.single().entries.single()
 
     @Test fun softDeletesAndReuse() = runBlocking {
-        val home = tags.save(null, "Дом", TagColor.RED)
-        val food = tags.save(null, "Еда", TagColor.GREEN)
-        expenses.save(draft.copy(tags = setOf(home.id, food.id)))
-        expenses.save(draft.copy(name = "Лампа", amount = "70", tags = setOf(home.id)))
+        val home = categories.save(null, "Дом", CategoryColor.RED)
+        val food = categories.save(null, "Еда", CategoryColor.GREEN)
+        expenses.save(draft.copy(categories = setOf(home.id, food.id)))
+        expenses.save(draft.copy(name = "Лампа", amount = "70", categories = setOf(home.id)))
         val lamp = expenses.search("Ла").first().single()
         val tea = expenses.search("Ча").first().single()
         val key = home.id.value.toString()
         val teaKey = tea.id.value.toString()
-        assertEquals(2, tags.count(home.id))
-        assertNull(dao.tag(key)!!.deletedAt)
+        assertEquals(2, categories.count(home.id))
+        assertNull(dao.category(key)!!.deletedAt)
         assertNull(dao.expense(teaKey)!!.deletedAt)
         runCatching {
             db.withTransaction {
-                tags.delete(home.id)
+                categories.delete(home.id)
                 expenses.delete(tea.id)
                 error("откат")
             }
         }
-        assertNull(dao.tag(key)!!.deletedAt)
+        assertNull(dao.category(key)!!.deletedAt)
         assertNull(dao.expense(teaKey)!!.deletedAt)
         clock = Clock.offset(clock, Duration.ofSeconds(5))
         val deleted = clock.millis()
-        tags.delete(home.id)
+        categories.delete(home.id)
         assertEquals("10000", expenses.journal(month).first().total.toString())
-        assertEquals(setOf(food.id), expenses.search("ча").first().single().tags)
-        assertEquals(1, tags.count(food.id))
+        assertEquals(setOf(food.id), expenses.search("ча").first().single().categories)
+        assertEquals(1, categories.count(food.id))
         expenses.delete(tea.id)
         clock = Clock.offset(clock, Duration.ofSeconds(5))
-        tags.delete(home.id)
+        categories.delete(home.id)
         expenses.delete(tea.id)
         restart()
-        assertEquals(deleted, dao.tag(key)!!.deletedAt)
-        assertNull(dao.tag(key)!!.activeName)
+        assertEquals(deleted, dao.category(key)!!.deletedAt)
+        assertNull(dao.category(key)!!.activeName)
         assertEquals(deleted, dao.expense(teaKey)!!.deletedAt)
         assertEquals(deleted, dao.expense(teaKey)!!.updatedAt)
         assertEquals(2, dao.links(teaKey).size)
-        assertEquals(0, tags.count(food.id))
-        assertEquals(lamp.copy(tags = emptySet()), augustAfterRestart())
+        assertEquals(0, categories.count(food.id))
+        assertEquals(lamp.copy(categories = emptySet()), augustAfterRestart())
         assertEquals("7000", expenses.journal(month).first().total.toString())
         assertTrue(expenses.search("ч").first().isEmpty())
         assertTrue(runCatching { expenses.save(draft.copy(original = tea)) }.isFailure)
-        assertTrue(runCatching { expenses.save(draft.copy(tags = setOf(home.id))) }.isFailure)
-        assertTrue(runCatching { tags.save(home.id, "Старый", TagColor.GREEN) }.isFailure)
-        val newHome = tags.save(null, "Дом", TagColor.BLUE)
+        assertTrue(runCatching { expenses.save(draft.copy(categories = setOf(home.id))) }.isFailure)
+        assertTrue(runCatching { categories.save(home.id, "Старый", CategoryColor.GREEN) }.isFailure)
+        val newHome = categories.save(null, "Дом", CategoryColor.BLUE)
         assertNotEquals(home.id, newHome.id)
-        assertEquals(0, tags.count(newHome.id))
-        assertTrue(expenses.search("ла").first().single().tags.isEmpty())
+        assertEquals(0, categories.count(newHome.id))
+        assertTrue(expenses.search("ла").first().single().categories.isEmpty())
         assertEquals(listOf(Link(lamp.id.value.toString(), key)), dao.links(lamp.id.value.toString()))
     }
 
+    @Test fun hiddenSlotsAndAtomicYearTransfer() = runBlocking {
+        val end = LocalDate.of(2025, 12, 31)
+        val start = end.plusDays(1)
+        suspend fun entries(date: LocalDate) = expenses.journal(YearMonth.from(date)).first().days.single().entries
+        val home = categories.save(null, "Дом", CategoryColor.BLUE)
+        for (name in listOf("А", "Б", "В", "Г")) expenses.save(draft.copy(date = end, name = name, categories = setOf(home.id)))
+        val original = entries(end)
+        val (a, b, c, d) = original
+        repeat(2) { pass ->
+            expenses.delete(b.id)
+            expenses.delete(c.id)
+            restart()
+            assertEquals(listOf(a, d), entries(end))
+            assertTrue(runCatching { expenses.reorder(end, original.map { it.id }) }.isFailure)
+            expenses.reorder(end, listOf(d.id, a.id))
+            restart()
+            assertEquals(listOf(0, 3), entries(end).map { it.dayPosition })
+            val pair = if (pass == 0) listOf(b, c) else listOf(c, b)
+            pair.forEach { expenses.restore(it.id); expenses.restore(it.id) }
+            assertEquals(listOf(d.copy(dayPosition = 0), b, c, a.copy(dayPosition = 3)), entries(end))
+            expenses.reorder(end, original.map { it.id })
+        }
+        original.forEach { expenses.delete(it.id) }
+        categories.delete(home.id)
+        categories.save(null, "Дом", CategoryColor.RED)
+        expenses.save(draft.copy(date = end))
+        assertEquals(4, entries(end).single().dayPosition)
+        expenses.restore(b.id)
+        assertTrue(entries(end).first().categories.isEmpty())
+        expenses.save(draft.copy(date = start))
+        val transfer = draft.copy(original = b, date = start, name = "Б")
+        assertTrue(runCatching { expenses.save(transfer.copy(categories = setOf(CategoryId()))) }.isFailure)
+        restart()
+        assertEquals(listOf(1, 4), entries(end).map { it.dayPosition })
+        expenses.save(transfer)
+        restart()
+        assertEquals(listOf("Чай", "Б"), entries(start).map { it.name })
+        assertEquals(b.insertionOrder, entries(start).last().insertionOrder)
+        assertEquals(3, entries(end).single().dayPosition)
+        expenses.restore(c.id)
+        assertEquals(listOf(1, 3), entries(end).map { it.dayPosition })
+        assertEquals("6000", expenses.journal(YearMonth.from(end)).first().total.toString())
+    }
+
+    @Test fun archiveSelectionAndReturn() = runBlocking {
+        val food = categories.save(null, "Еда", CategoryColor.GREEN)
+        val home = categories.save(null, "Дом", CategoryColor.BLUE)
+        expenses.save(draft.copy(name = "Кофе 100%", categories = setOf(food.id, home.id)))
+        expenses.save(draft.copy(name = "Кофейня", amount = "30.50", categories = setOf(home.id)))
+        expenses.save(draft.copy(name = "Кофе активный"))
+        val first = expenses.search("кофе 1").first().single()
+        val second = expenses.search("кофейн").first().single()
+        expenses.delete(first.id)
+        expenses.delete(second.id)
+        restart()
+        suspend fun find(q: String = "", filters: ArchiveFilters = ArchiveFilters()) =
+            expenses.archive(q, filters).first().entries.map { it.expense.id }
+        val both = ArchiveFilters(categories = setOf(food.id, home.id))
+        assertEquals(listOf(second.id, first.id), find(" ОФЕ ", both))
+        assertEquals(listOf(first.id), find("%"))
+        assertEquals(listOf(second.id), find("30,5"))
+        assertEquals(listOf(first.id), find("100"))
+        categories.delete(home.id)
+        assertEquals(listOf(second.id), find(filters = ArchiveFilters(uncategorized = true)))
+        assertEquals(listOf(first.id), find(filters = both))
+        assertEquals(listOf(second.id, first.id), find(filters = both.copy(uncategorized = true)))
+        val window = both.copy(values = mapOf(Bound.MIN to "30", Bound.MAX to "30",
+            Bound.BOUGHT_FROM to "01.08.2025", Bound.BOUGHT_TO to "01.08.2025",
+            Bound.DELETED_FROM to "01.08.2025", Bound.DELETED_TO to "01.08.2025"))
+        assertEquals(listOf(first.id), find("офе", window))
+        zone = ZoneOffset.UTC
+        assertTrue(find("офе", window).isEmpty())
+        expenses.restore(first.id)
+        restart()
+        assertEquals(listOf(second.id), find())
+        assertEquals(setOf(food.id), expenses.search("кофе 1").first().single().categories)
+    }
+
+    @Test fun largeArchiveSearch() = runBlocking {
+        db.withTransaction {
+            repeat(10000) { n ->
+                val name = "Покупка $n"
+                dao.insertExpense(ExpenseRow(UUID.randomUUID().toString(), name, name.nameKey(), 100,
+                    day.toEpochDay(), 0, 0, n.toLong(), n, now.toEpochMilli()))
+            }
+        }
+        val elapsed = kotlin.system.measureTimeMillis {
+            val result = expenses.archive("ПКА 9999", ArchiveFilters()).first()
+            assertEquals(1, result.entries.size)
+        }
+        android.util.Log.i("ArchiveBenchmark", "search_10000_ms=$elapsed")
+        Unit
+    }
+
     @Test fun historyOrderAndCurrentLinks() = runBlocking {
-        val food = tags.save(null, "Еда", TagColor.GREEN)
+        val food = categories.save(null, "Еда", CategoryColor.GREEN)
         val high = Expense(ExpenseId(UUID(99, 99)), "Чай", Money(100), day, emptySet(), now, now)
-        val low = high.copy(id = ExpenseId(UUID(0, 0)), tags = setOf(food.id), name = "ЧАЙ")
+        val low = high.copy(id = ExpenseId(UUID(0, 0)), categories = setOf(food.id), name = "ЧАЙ")
         store.put(high, true)
         store.put(low, true)
-        val first = expenses.journal(month).first().days.single().entries.last()
+        val first = expenses.journal(month).first().days.single().entries.first()
         expenses.save(draft.copy(original = first))
         val last = expenses.search(" ча ").first().single()
         assertEquals(low.id, last.id)
         assertTrue(last.insertionOrder > first.insertionOrder)
-        assertEquals(setOf(food.id), last.tags)
-        tags.save(food.id, "Обед", TagColor.BLUE)
-        assertEquals("Обед", tags.all().first().single { it.id in last.tags }.name)
+        assertEquals(setOf(food.id), last.categories)
+        categories.save(food.id, "Обед", CategoryColor.BLUE)
+        assertEquals("Обед", categories.all().first().single { it.id in last.categories }.name)
         expenses.delete(last.id)
         assertEquals(first.id, expenses.search("ЧА").first().single().id)
-        assertTrue(expenses.search("ЧА").first().single().tags.isEmpty())
+        assertTrue(expenses.search("ЧА").first().single().categories.isEmpty())
     }
 }
 

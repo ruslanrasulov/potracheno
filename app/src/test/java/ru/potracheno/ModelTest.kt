@@ -11,7 +11,7 @@ import ru.potracheno.adapter.`in`.ink
 import ru.potracheno.adapter.`in`.rubles
 import ru.potracheno.expenses.application.*
 import ru.potracheno.expenses.domain.*
-import ru.potracheno.tags.domain.TagColor
+import ru.potracheno.categories.domain.CategoryColor
 import java.time.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -20,8 +20,14 @@ class ModelTest {
     private val day = LocalDate.of(2025, 7, 3)
     private var writes = 0
     private val service = object : Expenses {
+        override fun archive(query: String, filters: ArchiveFilters) = flow {
+            delay(if (query == "Ч") 100 else 10)
+            emit(ArchivePage(ZoneOffset.UTC, emptyList()))
+        }
         override fun today() = day
         override fun journal(month: YearMonth) = flowOf(Journal(emptyList()))
+        override suspend fun restore(id: ExpenseId) = Unit
+        override suspend fun reorder(date: LocalDate, visible: List<ExpenseId>) = Unit
         override suspend fun delete(id: ExpenseId) = Unit
         override suspend fun save(draft: Draft) {
             writes++
@@ -71,8 +77,25 @@ class ModelTest {
         assertTrue(model.suggestions.value.isEmpty())
     }
 
+    @Test fun latestArchiveRequestAndDraft() = runTest(dispatcher) {
+        val model = JournalModel(service)
+        backgroundScope.launch { model.archive.collect() }
+        model.query("Ч")
+        runCurrent()
+        model.query("Чай")
+        advanceTimeBy(20)
+        assertEquals("Чай", model.archive.value!!.first.query)
+        model.applyFilters(ArchiveFilters(mapOf(Bound.MIN to "1,005")))
+        assertEquals(Bound.MIN, model.filterDraft.value!!.error)
+        assertEquals(ArchiveFilters(), model.archiveRequest.value.filters)
+        model.applyFilters(ArchiveFilters(uncategorized = true))
+        advanceTimeBy(200)
+        assertNull(model.filterDraft.value)
+        assertEquals(model.archiveRequest.value, model.archive.value!!.first)
+    }
+
     @Test fun paletteAndAmounts() {
-        for (color in TagColor.entries) for (dark in listOf(false, true)) {
+        for (color in CategoryColor.entries) for (dark in listOf(false, true)) {
             val ink = color.ink(dark)
             val a = ink.background.luminance()
             val b = ink.text.luminance()
