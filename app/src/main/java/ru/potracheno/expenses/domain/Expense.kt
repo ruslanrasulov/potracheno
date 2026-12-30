@@ -43,6 +43,10 @@ data class Day(val date: LocalDate, val entries: List<Expense>) {
 }
 
 class Journal(entries: List<Expense>) {
+    companion object {
+        val years = 1..9999
+    }
+
     val days = entries.distinctBy { it.id }.groupBy { it.expenseDate }
         .toSortedMap(reverseOrder()).map { Day(it.key, it.value.sortedBy(Expense::dayPosition)) }
     val total: BigInteger = days.sumOf { it.total }
@@ -51,4 +55,3 @@ class Journal(entries: List<Expense>) {
 fun suggestions(matches: List<Expense>) = matches
     .sortedWith(compareByDescending<Expense> { it.expenseDate }.thenByDescending { it.insertionOrder })
     .distinctBy { it.name.nameKey() }
-

@@ -174,7 +174,7 @@ class JournalModel @Inject constructor(private val expenses: Expenses) : ViewMod
         val old = editing.value ?: return
         if (old.busy) return
         val date = runCatching { LocalDate.parse(old.date, dateFormat) }.getOrNull()
-        if (date == null || date.year !in 1..9999) {
+        if (date == null || date.year !in Journal.years) {
             editing.value = old.copy(dateError = true)
             return
         }

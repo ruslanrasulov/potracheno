@@ -27,7 +27,7 @@ data class ArchiveFilters(
 
     private fun date(field: Bound) = text(field)?.let {
         val date = try { LocalDate.parse(it, calendar) } catch (_: DateTimeException) { throw InvalidBound(field) }
-        if (date.year !in 1..9999) throw InvalidBound(field)
+        if (date.year !in Journal.years) throw InvalidBound(field)
         date
     }
 

@@ -3,7 +3,8 @@ package ru.potracheno.adapter.out
 import android.database.sqlite.SQLiteConstraintException
 import androidx.room.withTransaction
 import kotlinx.coroutines.flow.map
-import ru.potracheno.expenses.application.ExpenseStore
+import ru.potracheno.expenses.application.*
+import java.time.YearMonth
 import ru.potracheno.expenses.domain.*
 import ru.potracheno.categories.application.*
 import ru.potracheno.categories.domain.*
@@ -11,6 +12,37 @@ import java.time.Instant
 import java.time.LocalDate
 import java.util.UUID
 import javax.inject.Inject
+
+class RoomTransfer @Inject constructor(private val db: JournalDatabase) : TransferStore {
+    private val dao = db.dao()
+
+    override suspend fun counts() = dao.activeCounts()
+        .groupBy { YearMonth.from(LocalDate.ofEpochDay(it.expenseDate)) }
+        .mapValues { (_, rows) -> rows.sumOf { it.purchases } }
+
+    override suspend fun activeKeys() = dao.activeCategories().mapTo(mutableSetOf()) { it.name.nameKey() }
+
+    override suspend fun snapshot(month: YearMonth): MonthlyFile {
+        val purchases = dao.snapshot(month.atDay(1).toEpochDay(), month.plusMonths(1).atDay(1).toEpochDay())
+        return MonthlyFile(month, purchases.map { purchase ->
+            Item(purchase.toExpense(), purchase.categories.filter { it.deletedAt == null }
+                .map { it.name }.sortedBy { it.nameKey() })
+        })
+    }
+
+    override suspend fun replace(plan: Replacement, at: Instant, create: (String) -> Category) = db.withTransaction {
+        val month = plan.data.month
+        if (snapshot(month) != plan.previous) throw StaleMonth()
+        val active = dao.activeCategories().associate { it.name.nameKey() to CategoryId(UUID.fromString(it.id)) }
+        val (categories, entries) = plan.resolve(active, at, create)
+        val directory = RoomCategories(db)
+        categories.forEach { directory.put(it, true) }
+        dao.archiveMonth(month.atDay(1).toEpochDay(), month.plusMonths(1).atDay(1).toEpochDay(), at.toEpochMilli())
+        val expenses = RoomExpenses(db)
+        entries.forEach { expenses.put(it, true) }
+        categories.size
+    }
+}
 
 private fun Purchase.toExpense() = Expense(
     ExpenseId(UUID.fromString(row.id)), row.name, Money(row.kopecks),

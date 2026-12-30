@@ -26,6 +26,9 @@ object Graph {
     fun database(@ApplicationContext context: Context): JournalDatabase =
         Room.databaseBuilder(context, JournalDatabase::class.java, "journal.db").addMigrations(migration2To3).build()
 
+    @Provides fun transfer(store: RoomTransfer, @ApplicationContext context: Context, clock: Clock): Transfer =
+        TransferExpenses(store, AndroidDocuments(context.contentResolver), clock)
+
     @Provides fun clock(): Clock = Clock.systemUTC()
     @Provides fun expenseStore(store: RoomExpenses): ExpenseStore = store
     @Provides fun categoryStore(store: RoomCategories): CategoryStore = store

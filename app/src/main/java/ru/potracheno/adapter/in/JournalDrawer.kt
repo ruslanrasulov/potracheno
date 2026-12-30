@@ -19,7 +19,8 @@ import kotlinx.coroutines.launch
 import ru.potracheno.R
 
 @Composable
-internal fun JournalDrawer(enabled: Boolean, archive: () -> Unit, content: @Composable (() -> Unit) -> Unit) {
+internal fun JournalDrawer(enabled: Boolean, archive: () -> Unit, transfer: () -> Unit,
+    content: @Composable (() -> Unit) -> Unit) {
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val open: () -> Unit = { scope.launch { drawer.open() } }
@@ -50,6 +51,12 @@ internal fun JournalDrawer(enabled: Boolean, archive: () -> Unit, content: @Comp
                         icon = { Icon(painterResource(R.drawable.ic_archive), null) },
                         selected = false,
                         onClick = { scope.launch { drawer.close(); archive() } }
+                    )
+                    NavigationDrawerItem(
+                        label = { Text("Импорт и экспорт") },
+                        icon = { Text("⇅", style = MaterialTheme.typography.titleLarge) },
+                        selected = false,
+                        onClick = { scope.launch { drawer.close(); transfer() } }
                     )
                 }
             }

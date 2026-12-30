@@ -50,8 +50,10 @@ class NotebookTest {
     private lateinit var expenses: Expenses
     private lateinit var categories: ManageCategories
     private lateinit var model: JournalModel
+    private lateinit var transfer: TransferModel
     private lateinit var directory: CategoriesModel
     private fun clearModels() {
+        if (::transfer.isInitialized) transfer.viewModelScope.cancel()
         if (::model.isInitialized) model.viewModelScope.cancel()
         if (::directory.isInitialized) directory.viewModelScope.cancel()
     }
@@ -115,7 +117,9 @@ class NotebookTest {
                         val child = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
                         layout(constraints.maxWidth, child.height) { child.place(0, 0) }
                     }) {
-                        Notebook(model, directory)
+                        transfer = remember { TransferModel(TransferExpenses(RoomTransfer(db),
+                            AndroidDocuments(ui.activity.contentResolver), clock)) }
+                        Notebook(model, directory, transfer)
                         key(rotation) { LaunchScene(timer, showScene) }
                     }
                 }
@@ -1822,10 +1826,48 @@ class NotebookTest {
             assertTrue(rect("Меню расходов").top > position("Декабрь 2026").bottom)
         }
         Когда("нажимаю меню") { openDrawer() }
-        Тогда("слева заголовок со значком и один пункт Архив") {
+        Тогда("слева заголовок со значком, Архив и Импорт и экспорт") {
             val icon = ui.onNodeWithContentDescription("Значок приложения").assertIsDisplayed()
             assertTrue(icon.fetchSemanticsNode().boundsInRoot.right < position("Потрачено").left)
             see("Архив")
+            see("Импорт и экспорт")
+            assertTrue(position("Архив").bottom < position("Импорт и экспорт").top)
+        }
+    }
+
+    @Test fun Симметрия_в_тёмной_теме() {
+        night = true
+        Симметрия_навигации_и_значок_сборки()
+    }
+
+    @Test fun Архив_в_тёмной_теме() {
+        night = true
+        Архив_из_журнала()
+    }
+
+    @Test fun Закрытие_панели_в_тёмной_теме() {
+        night = true
+        Закрытие_боковой_панели()
+    }
+
+    @Test fun Переход_к_обмену_и_обратно() {
+        Дано("журнал за май") { today(LocalDate.of(2025, 6, 1)) }
+        Когда("выбран май") { icon("Предыдущий месяц"); see("Май 2025") }
+        for (dark in listOf(false, true)) {
+            Когда("открываю обмен, тёмная тема — $dark") {
+                ui.runOnIdle { night = dark }
+                openDrawer()
+                click("Импорт и экспорт")
+            }
+            Тогда("виден импорт без нижнего меню") {
+                see("Выбрать файлы")
+                ui.onNodeWithTag("panel").assertDoesNotExist()
+                ui.onNodeWithTag("add").assertDoesNotExist()
+            }
+            Когда("экспорт и возврат") { click("Экспорт"); see("Все расходы"); back() }
+            Тогда("журнал за май с нижним меню") {
+                see("Май 2025"); see("Расходы"); see("Категории"); absent("Архив")
+            }
         }
     }
 

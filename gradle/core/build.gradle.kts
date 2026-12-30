@@ -19,7 +19,7 @@ kotlin {
     }
     sourceSets.test {
         kotlin.srcDir("../../app/src/test/java")
-        kotlin.include("**/CoreTest.kt")
+        kotlin.include("**/CoreTest.kt", "**/TransferTest.kt")
     }
 }
 

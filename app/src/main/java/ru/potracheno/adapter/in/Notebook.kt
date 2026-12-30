@@ -3,6 +3,7 @@ package ru.potracheno.adapter.`in`
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -38,7 +39,7 @@ private val dayFormat = DateTimeFormatter.ofPattern("d MMMM", russian)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Notebook(model: JournalModel, categories: CategoriesModel) {
+fun Notebook(model: JournalModel, categories: CategoriesModel, transfer: TransferModel) {
     val directory by categories.directory.collectAsStateWithLifecycle()
     val expense by model.form.collectAsStateWithLifecycle()
     val category by categories.form.collectAsStateWithLifecycle()
@@ -49,6 +50,7 @@ fun Notebook(model: JournalModel, categories: CategoriesModel) {
     else lightColorScheme(primary = Color(0xff006b52), primaryContainer = Color(0xffaff2da),
         secondaryContainer = Color(0xffd0eee3), background = Color(0xfff6f9f6), surface = Color(0xfff6f9f6))
     MaterialTheme(colorScheme = scheme) {
+        val scope = rememberCoroutineScope()
         val host = remember { SnackbarHostState() }
         LaunchedEffect(model) {
             model.notifications.collectLatest { event ->
@@ -63,11 +65,12 @@ fun Notebook(model: JournalModel, categories: CategoriesModel) {
             }
         }
         var archive by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-        JournalDrawer(!archive && !inCategories, { archive = true }) { openDrawer ->
+        var exchange by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+        JournalDrawer(!exchange && !archive && !inCategories, { archive = true }, { host.currentSnackbarData?.dismiss(); exchange = true }) { openDrawer ->
             Scaffold(
                 snackbarHost = { SnackbarHost(host) },
                 bottomBar = {
-                    if (!archive) Box(Modifier.fillMaxWidth()) {
+                    if (!archive && !exchange) Box(Modifier.fillMaxWidth()) {
                         val surface = if (dark) Color(0xff202c28) else Color.White
                         NavigationBar(
                             Modifier.padding(top = 22.dp).testTag("panel").drawBehind {
@@ -100,7 +103,14 @@ fun Notebook(model: JournalModel, categories: CategoriesModel) {
                 }
             ) { padding ->
                 Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
-                    if (archive) ArchiveScreen(model, directory) { archive = false }
+                    if (exchange) TransferScreen(transfer) { success ->
+                        exchange = false
+                        if (success != null) scope.launch {
+                            host.currentSnackbarData?.dismiss()
+                            host.showSnackbar(success.message(), duration = SnackbarDuration.Short)
+                        }
+                    }
+                    else if (archive) ArchiveScreen(model, directory) { archive = false }
                     else if (inCategories) {
                         Text("Категории", Modifier.padding(vertical = 20.dp), style = MaterialTheme.typography.headlineMedium)
                         if (directory.isEmpty()) Empty("Создайте первую категорию")
@@ -179,13 +189,13 @@ private fun JournalScreen(model: JournalModel, categories: Map<CategoryId, Categ
     val journal = snapshot?.takeIf { it.first == month }?.second
     var picker by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-        IconButton({ model.select(month.minusMonths(1)) }, enabled = month > YearMonth.of(1, 1)) {
+        IconButton({ model.select(month.minusMonths(1)) }, enabled = month > YearMonth.of(Journal.years.first, 1)) {
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Предыдущий месяц")
         }
         TextButton({ picker = true }, Modifier.weight(1f), contentPadding = PaddingValues(0.dp)) {
             Text(month.format(monthFormat).replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.titleMedium)
         }
-        IconButton({ model.select(month.plusMonths(1)) }, enabled = month < YearMonth.of(9999, 12)) {
+        IconButton({ model.select(month.plusMonths(1)) }, enabled = month < YearMonth.of(Journal.years.last, 12)) {
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Следующий месяц")
         }
     }
@@ -247,9 +257,9 @@ private fun MonthChoice(month: YearMonth, close: () -> Unit, select: (YearMonth?
     }, text = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                IconButton({ year-- }, enabled = year > 1) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Предыдущий год") }
+                IconButton({ year-- }, enabled = year > Journal.years.first) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Предыдущий год") }
                 Text(year.toString(), style = MaterialTheme.typography.titleLarge)
-                IconButton({ year++ }, enabled = year < 9999) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Следующий год") }
+                IconButton({ year++ }, enabled = year < Journal.years.last) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Следующий год") }
             }
             (1..12).chunked(3).forEach { months ->
                 Row {

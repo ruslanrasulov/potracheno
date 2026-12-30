@@ -51,6 +51,59 @@ class StorageTest {
         context.deleteDatabase(file)
     }
 
+    @Test fun monthlySnapshot() = runBlocking {
+        val a = categories.save(null, "Дом", CategoryColor.BLUE)
+        val b = categories.save(null, "Еда", CategoryColor.GREEN)
+        expenses.save(draft.copy(categories = setOf(a.id, b.id)))
+        expenses.save(draft.copy(name = "Сок"))
+        val transfer = RoomTransfer(db)
+        val before = transfer.snapshot(month).items
+        assertEquals(2, before.size)
+        assertEquals(listOf("Дом", "Еда"), before.first().tags)
+        expenses.reorder(day, before.reversed().map { it.expense.id })
+        categories.delete(a.id)
+        val after = transfer.snapshot(month).items
+        assertEquals(listOf("Сок", "Чай"), after.map { it.expense.name })
+        assertEquals(listOf("Еда"), after.last().tags)
+        assertEquals(mapOf(month to 2), transfer.counts())
+        after.forEach { expenses.delete(it.expense.id) }
+        assertTrue(transfer.counts().isEmpty())
+    }
+
+    @Test fun atomicReplacement() = runBlocking {
+        expenses.save(draft)
+        val old = RoomTransfer(db).snapshot(month).items.single().expense
+        expenses.delete(old.id)
+        expenses.save(draft.copy(name = "Сок"))
+        val transfer = RoomTransfer(db)
+        val previous = transfer.snapshot(month)
+        val file = MonthlyText.read("а.txt", "Расходы/Август 2025\n##1\nКнига: 90р [Дом]".byteInputStream())
+        val plan = Replacement(file, previous)
+        val at = now.plusSeconds(5)
+        fun create(name: String) = Category(CategoryId(), name, CategoryColor.BLUE)
+        db.openHelper.writableDatabase.execSQL("""
+            CREATE TRIGGER reject BEFORE INSERT ON expense BEGIN SELECT RAISE(ABORT, 'test'); END
+        """)
+        assertTrue(runCatching { transfer.replace(plan, at, ::create) }.isFailure)
+        assertEquals(previous, transfer.snapshot(month))
+        assertTrue(transfer.activeKeys().isEmpty())
+        db.openHelper.writableDatabase.execSQL("DROP TRIGGER reject")
+        assertEquals(1, transfer.replace(plan, at, ::create))
+        assertTrue(runCatching { transfer.replace(plan, at, ::create) }.exceptionOrNull() is StaleMonth)
+        restart()
+        assertEquals(3, db.openHelper.readableDatabase.version)
+        assertEquals(now.toEpochMilli(), dao.expense(old.id.value.toString())!!.deletedAt)
+        assertEquals(2, expenses.archive("", ArchiveFilters()).first().entries.size)
+        assertEquals("Дом", RoomTransfer(db).snapshot(month).items.single().tags.single())
+        assertTrue(expenses.search("со").first().isEmpty())
+        assertEquals("Книга", expenses.search("кн").first().single().name)
+        expenses.restore(previous.items.single().expense.id)
+        expenses.restore(old.id)
+        val journal = expenses.journal(month).first()
+        assertEquals(listOf("Чай", "Сок", "Книга"), journal.days.single().entries.map { it.name })
+        assertEquals(15000, journal.total.toInt())
+    }
+
     @Test fun upgradeFromTwo() = runBlocking {
         db.close()
         val path = "ru.potracheno.adapter.out.JournalDatabase/2.json"
@@ -366,4 +419,3 @@ class StorageTest {
         assertTrue(expenses.search("ЧА").first().single().categories.isEmpty())
     }
 }
-

@@ -56,8 +56,25 @@ val migration2To3 = object : androidx.room.migration.Migration(2, 3) {
     }
 }
 
+data class DateCount(val expenseDate: Long, val purchases: Int)
+
 @Dao
 interface JournalDao {
+    @Query("SELECT expenseDate, COUNT(*) AS purchases FROM expense WHERE deletedAt IS NULL GROUP BY expenseDate")
+    suspend fun activeCounts(): List<DateCount>
+
+    @Query("SELECT * FROM category WHERE deletedAt IS NULL")
+    suspend fun activeCategories(): List<CategoryRow>
+
+    @Transaction
+    @Query("""SELECT * FROM expense WHERE deletedAt IS NULL AND expenseDate >= :start
+        AND expenseDate < :end ORDER BY expenseDate, dayPosition""")
+    suspend fun snapshot(start: Long, end: Long): List<Purchase>
+
+    @Query("""UPDATE expense SET deletedAt = :at, updatedAt = :at
+        WHERE deletedAt IS NULL AND expenseDate >= :start AND expenseDate < :end""")
+    suspend fun archiveMonth(start: Long, end: Long, at: Long)
+
     @Query("SELECT rgb FROM sample ORDER BY position")
     fun samples(): Flow<List<Int>>
 
