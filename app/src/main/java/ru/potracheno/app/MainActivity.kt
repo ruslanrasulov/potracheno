@@ -19,6 +19,7 @@ private val processScene = SceneTimer(android.os.SystemClock::elapsedRealtime)
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
     private val transfer by viewModels<TransferModel>()
+    private val analytics by viewModels<AnalyticsViewModel>()
     val journal by viewModels<JournalModel>()
     val categories by viewModels<CategoriesModel>()
 
@@ -38,7 +39,7 @@ class MainActivity : ComponentActivity() {
                     compositingStrategy = if (enabled && processScene.showing) CompositingStrategy.Offscreen
                         else CompositingStrategy.Auto
                 }) {
-                    Notebook(journal, categories, transfer)
+                    Notebook(journal, categories, transfer, analytics)
                 }
                 LaunchScene(processScene, enabled)
             }

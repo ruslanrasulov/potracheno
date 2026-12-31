@@ -51,6 +51,27 @@ class StorageTest {
         context.deleteDatabase(file)
     }
 
+    @Test fun analyticsRangeAndDeletedLinks() = runBlocking {
+        val old = categories.save(null, "Кафе", CategoryColor.GREEN)
+        expenses.save(draft.copy(categories = setOf(old.id)))
+        expenses.save(draft.copy(date = day.minusDays(1)))
+        expenses.save(draft.copy(date = day.plusDays(1)))
+        val flow = ObserveSpending(store, RoomCategories(db)).observe(ExpensePeriod(Scale.RANGE, day))
+        val group = flow.first().groups.single()
+        assertEquals(old, group.category)
+        val id = group.purchases.single().id
+        expenses.delete(id)
+        assertTrue(flow.first().groups.isEmpty())
+        expenses.restore(id)
+        assertEquals(old, flow.first().groups.single().category)
+        categories.delete(old.id)
+        val fresh = categories.save(null, old.name, CategoryColor.BLUE)
+        assertNotEquals(old.id, fresh.id)
+        val restored = flow.first().groups.single()
+        assertEquals(GroupKey.Untagged, restored.key)
+        assertTrue(restored.purchases.single().categories.isEmpty())
+    }
+
     @Test fun monthlySnapshot() = runBlocking {
         val a = categories.save(null, "Дом", CategoryColor.BLUE)
         val b = categories.save(null, "Еда", CategoryColor.GREEN)

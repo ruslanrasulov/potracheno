@@ -32,6 +32,8 @@ object Graph {
     @Provides fun clock(): Clock = Clock.systemUTC()
     @Provides fun expenseStore(store: RoomExpenses): ExpenseStore = store
     @Provides fun categoryStore(store: RoomCategories): CategoryStore = store
+    @Provides fun analytics(store: ExpenseStore, categories: CategoryStore): Analytics =
+        ObserveSpending(store, categories)
     @Provides fun expenses(store: ExpenseStore, clock: Clock): Expenses =
         ManageExpenses(store, clock, ZoneId::systemDefault)
     @Provides fun categories(store: CategoryStore, clock: Clock): Categories = ManageCategories(store, clock)

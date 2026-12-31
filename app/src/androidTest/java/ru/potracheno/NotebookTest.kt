@@ -19,6 +19,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.room.Room
+import androidx.room.withTransaction
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancel
@@ -49,10 +50,12 @@ class NotebookTest {
     private lateinit var db: JournalDatabase
     private lateinit var expenses: Expenses
     private lateinit var categories: ManageCategories
+    private lateinit var analytics: AnalyticsViewModel
     private lateinit var model: JournalModel
     private lateinit var transfer: TransferModel
     private lateinit var directory: CategoriesModel
     private fun clearModels() {
+        if (::analytics.isInitialized) analytics.viewModelScope.cancel()
         if (::transfer.isInitialized) transfer.viewModelScope.cancel()
         if (::model.isInitialized) model.viewModelScope.cancel()
         if (::directory.isInitialized) directory.viewModelScope.cancel()
@@ -119,7 +122,8 @@ class NotebookTest {
                     }) {
                         transfer = remember { TransferModel(TransferExpenses(RoomTransfer(db),
                             AndroidDocuments(ui.activity.contentResolver), clock)) }
-                        Notebook(model, directory, transfer)
+                        analytics = remember { AnalyticsViewModel(ObserveSpending(RoomExpenses(db), RoomCategories(db)), expenses) }
+                        Notebook(model, directory, transfer, analytics)
                         key(rotation) { LaunchScene(timer, showScene) }
                     }
                 }
@@ -293,7 +297,7 @@ class NotebookTest {
         assertEquals(bar.center.x, add.center.x, 1f)
         assertTrue(add.top < bar.top)
         assertTrue(position("Расходы").right < add.left)
-        assertTrue(ui.onAllNodesWithText("Категории", true).fetchSemanticsNodes().last().boundsInRoot.left > add.right)
+        assertTrue(ui.onAllNodesWithText("Аналитика", true).fetchSemanticsNodes().last().boundsInRoot.left > add.right)
     }
 
     @Test fun Панель_в_двух_темах() {
@@ -305,12 +309,12 @@ class NotebookTest {
             checkPanel()
             assertTrue(position("Товар 19").bottom <= bounds("add").top)
         }
-        Когда("в категориях включена тёмная тема") {
-            click("Категории")
-            ui.runOnIdle { night = true }
-        }
-        Тогда("кнопка по центру и выше панели, в архиве обе скрыты") {
-            checkPanel()
+        Когда("включена тёмная тема") { ui.runOnIdle { night = true } }
+        Тогда("кнопка по центру и выше панели") { checkPanel() }
+        Когда("открываю аналитику") { openAnalytics() }
+        Тогда("обе вкладки без кнопки, в архиве панель скрыта") {
+            ui.onNodeWithTag("add").assertDoesNotExist()
+            ui.onNodeWithText("Расходы").assertIsDisplayed()
             click("Расходы")
             archive()
             ui.onNodeWithTag("panel").assertDoesNotExist()
@@ -1056,8 +1060,304 @@ class NotebookTest {
         }
     }
 
-    private fun newCategory(name: String) {
+    private fun openAnalytics() {
+        click("Аналитика")
+        waitFor(hasTestTag("analytics-total"))
+    }
+
+    private fun total(value: String) = waitFor(hasTestTag("analytics-total") and hasText("$value ₽"))
+    private fun period(value: String) = waitFor(hasTestTag("period") and hasText(value))
+    private fun show(tag: String) {
+        ui.onNodeWithTag("analytics").performScrollToNode(hasTestTag(tag))
+        ui.onNodeWithTag(tag).performScrollTo()
+    }
+    private fun top() { ui.onNodeWithTag("analytics").performScrollToIndex(0) }
+    private fun row(name: String, sum: String, percent: String, count: String = "1 покупка") {
+        show("group-$name")
+        ui.onNodeWithTag("group-$name").assertHasClickAction().assert(hasText("$sum ₽") and hasText(percent) and hasText(count))
+    }
+    private fun seePurchase(label: String) {
+        ui.onNodeWithTag("analytics").performScrollToNode(hasText(label))
+        ui.onNodeWithText(label).assertIsDisplayed()
+    }
+    private fun chooseGroup(name: String) {
+        show("group-$name")
+        ui.onNodeWithTag("group-$name").performClick()
+        waitFor(hasTestTag("group-total"))
+    }
+    private fun systemBack() { ui.runOnIdle { ui.activity.onBackPressedDispatcher.onBackPressed() } }
+    private fun range(from: String, through: String, apply: Boolean = true) {
+        icon("Выбрать диапазон")
+        input("from", from)
+        input("through", through)
+        if (apply) click("Применить") else {
+            ui.onNodeWithText("Применить").assertIsNotEnabled()
+            click("Отмена")
+        }
+        waitFor(hasTestTag("from"), 0)
+    }
+    private fun noArrows() {
+        ui.onNodeWithContentDescription("Следующий период").assertDoesNotExist()
+        ui.onNodeWithContentDescription("Предыдущий период").assertDoesNotExist()
+    }
+
+    @Test fun Категории_из_обеих_вкладок() {
+        Дано("июль 2025")
+        Когда("создаю Кофе из меню") {
+            newCategory("Кофе")
+            ui.onNodeWithTag("panel").assertDoesNotExist()
+            click("Добавить")
+            waitFor(hasTestTag("category-name"), 0)
+            back()
+        }
+        Тогда("виден июль с закрытым меню") { see("Июль 2025"); absent("Архив") }
+        Когда("из аналитики открываю справочник") {
+            openAnalytics(); click("Год"); icon("Меню аналитики"); click("Категории")
+        }
+        Тогда("есть Кофе, при возврате виден год") { see("Кофе"); systemBack(); period("2025") }
+    }
+
+    @Test fun Архив_из_аналитики() {
+        Дано("июль 2025")
+        Когда("открываю архив из аналитики за год") {
+            openAnalytics(); click("Год"); icon("Меню аналитики"); click("Архив"); see("Архив пуст")
+        }
+        Тогда("возврат к году без панели") { icon("Назад"); period("2025"); absent("Архив") }
+    }
+
+    @Test fun Независимый_выбор_периода() {
+        Дано("июль 2025")
+        Когда("открываю аналитику") { openAnalytics() }
+        Тогда("июль") { period("Июль 2025") }
+        Когда("выбираю год и меняю месяц журнала") {
+            click("Год"); click("Расходы"); icon("Следующий месяц"); see("Август 2025"); openAnalytics()
+        }
+        Тогда("выбор независим") { period("2025"); click("Расходы"); see("Август 2025") }
+        Когда("перезапускаю в марте 2026") { today(LocalDate.of(2026, 3, 1)); restart(); openAnalytics() }
+        Тогда("март") { period("Март 2026") }
+    }
+
+    @Test fun Неделя_на_стыке_лет() {
+        Дано("четыре дня на границах недели") {
+            listOf(0L, 1L, 7L, 8L).forEachIndexed { i, offset ->
+                buy("Чай", ((i + 1) * 10).toString(), LocalDate.of(2025, 12, 28).plusDays(offset))
+            }
+        }
+        Когда("выбираю 1 января") {
+            openAnalytics(); click("Неделя")
+            ui.onNodeWithTag("period", true).performClick()
+            input("from", "01.01.2026"); click("Применить")
+        }
+        Тогда("с понедельника по воскресенье, листание меняет итог") {
+            period("29.12.2025 – 04.01.2026"); total("50")
+            icon("Следующий период"); total("40"); icon("Предыдущий период"); total("50")
+        }
+    }
+
+    @Test fun Месяц_и_год() {
+        Дано("декабрь и январь") {
+            buy("Книга", "90", LocalDate.of(2025, 12, 1), setOf(category("Книги")))
+            buy("Чай", "30", LocalDate.of(2026, 1, 1))
+        }
+        Когда("выбираю декабрь и открываю книги") {
+            openAnalytics(); click("Июль 2025"); ui.onNodeWithTag("month-12").performClick()
+            total("90"); chooseGroup("Книги"); top(); icon("Следующий период")
+        }
+        Тогда("полный список в январе") { total("30"); period("Январь 2026"); see("По категориям") }
+        Когда("выбираю 2025") { click("Год"); click("2026"); input("from", "2025"); click("Применить") }
+        Тогда("год меняется стрелкой") { total("90"); icon("Следующий период"); total("30") }
+    }
+
+    @Test fun Произвольные_даты_и_вся_история() {
+        Дано("високосный февраль и март") {
+            val leap = LocalDate.of(2024, 2, 29)
+            buy("Чай", "10", leap.minusDays(1)); buy("Сок", "20,50", leap); buy("Кофе", "30", leap.plusDays(1))
+        }
+        Когда("выбираю два дня") { openAnalytics(); range("29.02.2024", "01.03.2024") }
+        Тогда("обе границы входят") { total("50,50"); noArrows() }
+        Когда("выбираю один день") { range("29.02.2024", "29.02.2024") }
+        Тогда("обратные даты не применяются") {
+            total("20,50"); range("01.03.2024", "29.02.2024", false); total("20,50")
+        }
+        Когда("вся история") { click("Всё время") }
+        Тогда("все покупки") { total("60,50"); noArrows() }
+    }
+
+    @Test fun Пицца_в_двух_категориях() {
+        lateinit var food: CategoryId
+        Дано("пицца в двух категориях") {
+            food = category("Еда")
+            buy("Пицца", "1000", ids = setOf(food, category("Фастфуд")))
+        }
+        Когда("открываю июль") { openAnalytics() }
+        Тогда("тысяча, доли поровну") { total("1 000"); row("Еда", "1 000", "50%"); row("Фастфуд", "1 000", "50%") }
+        Когда("добавляю продукты и бензин в журнал") {
+            click("Расходы")
+            runBlocking {
+                buy("Продукты", "2000", ids = setOf(food))
+                buy("Бензин", "1000", ids = setOf(category("Транспорт")))
+            }
+            amount("4 000"); openAnalytics()
+        }
+        Тогда("четыре тысячи, доли от пяти тысяч") {
+            total("4 000")
+            ui.onNodeWithTag("explanation").assert(hasText("каждый расход учитывается один раз", substring = true))
+            row("Еда", "3 000", "60%", "2 покупки"); row("Транспорт", "1 000", "20%"); row("Фастфуд", "1 000", "20%")
+        }
+    }
+
+    @Test fun Изменения_в_журнале_и_справочнике() {
+        Дано("чай и архивная вода в мае") {
+            val may = july.minusMonths(2)
+            today(may)
+            buy("Чай", "70", may, setOf(category("Кафе"))); buy("Вода", "30", may); hide("Вода")
+        }
+        Когда("удаляю категорию") { runBlocking { categories.delete(categories.all().first().single().id) }; openAnalytics() }
+        Тогда("остался чай") { total("70"); row("Без категории", "70", "100%") }
+        Когда("восстанавливаю воду и меняю чай") {
+            click("Расходы"); archive(); restore("Вода"); back()
+            click("Чай"); input("amount", "70,50"); click("Сохранить"); amount("100,50"); openAnalytics()
+        }
+        Тогда("две покупки") { total("100,50"); row("Без категории", "100,50", "100%", "2 покупки") }
+        Когда("удаляю чай") { click("Расходы"); runBlocking { hide("Чай") }; openAnalytics() }
+        Тогда("осталась вода") { total("30") }
+    }
+
+    @Test fun Пустой_месяц_аналитики() {
+        Дано("июнь с архивом и июль") { buy("Чай", "80", july.minusMonths(1)); hide("Чай"); buy("Книга", "40") }
+        Когда("открываю июнь") { icon("Предыдущий месяц"); see("Июнь 2025"); openAnalytics() }
+        Тогда("ноль без пояснения") {
+            total("0"); see("За выбранный период нет расходов"); absent("По категориям")
+            ui.onNodeWithTag("explanation").assertDoesNotExist()
+        }
+        Когда("листаю вперёд") { icon("Следующий период") }
+        Тогда("полный экран") { total("40"); waitFor(hasTestTag("explanation")); see("По категориям") }
+    }
+
+    @Test fun Прочее_и_покупки_без_меток() {
+        val names = listOf("Дом", "Еда", "Авто", "Книги", "Спорт", "Кино", "Кофе", "Связь", "Без категории")
+        val amounts = listOf(250, 200, 150, 120, 100, 80, 50, 30, 20)
+        Дано("восемь категорий и покупка без меток") {
+            names.forEachIndexed { i, name ->
+                buy("Покупка $i", amounts[i].toString(), ids = if (i == 8) emptySet() else setOf(category(name)))
+            }
+        }
+        Когда("открываю июль") { openAnalytics() }
+        Тогда("восемь секторов, девять строк") {
+            total("1 000")
+            see("Прочее\n8%"); see("Без категории\n2%")
+            names.forEachIndexed { i, name -> row(name, amounts[i].toString(), "${amounts[i] / 10}%") }
+            ui.onNodeWithTag("group-Прочее").assertDoesNotExist()
+            chooseGroup("Кофе"); seePurchase("Покупка 6"); systemBack()
+        }
+        Когда("нажимаю Прочее") { top(); ui.onNodeWithTag("slice-Прочее").performClick() }
+        Тогда("две строки с долями от всей суммы") {
+            waitFor(hasTestTag("group-total"))
+            row("Кофе", "50", "5%"); row("Связь", "30", "3%")
+            ui.onNodeWithTag("group-Дом").assertDoesNotExist()
+        }
+        Когда("выбираю связь") { chooseGroup("Связь") }
+        Тогда("одна покупка и возврат ко всем") {
+            seePurchase("Покупка 7"); systemBack(); see("По категориям")
+            names.forEach { show("group-$it") }
+        }
+        Когда("выбираю без меток") { chooseGroup("Без категории") }
+        Тогда("покупка на двадцать") { seePurchase("Покупка 8"); absent("Покупка 7") }
+    }
+
+    private fun tapRing() {
+        top()
+        ui.onNodeWithTag("chart").performTouchInput { click(center + Offset(width * 0.2f, 0f)) }
+    }
+
+    @Test fun Детализация_без_редактирования() {
+        Дано("досуг за два дня и чай") {
+            val tag = setOf(category("Досуг"))
+            val date = july.withDayOfMonth(24)
+            buy("Театр", "3000", date, tag); buy("Мороженое", "500", date, tag)
+            buy("Кино", "1500", july.withDayOfMonth(12), tag); buy("Чай", "50", date, setOf(category("Еда")))
+        }
+        Когда("нажимаю сектор досуга") { openAnalytics(); tapRing() }
+        Тогда("только покупки досуга") {
+            total("5 050")
+            waitFor(hasTestTag("group-total") and hasText("5 000 ₽"))
+            see("24 июля"); see("3 500 ₽"); absent("Чай")
+            ui.onNodeWithTag("analytics").performScrollToNode(hasText("Кино"))
+            see("12 июля"); see("1 500 ₽", 2)
+        }
+        Когда("нажимаю, удерживаю и смахиваю") {
+            ui.onNodeWithTag("analytics").performScrollToNode(hasText("Театр"))
+            ui.onNodeWithText("Театр").performTouchInput { click(); longClick(); swipeLeft() }
+        }
+        Тогда("нет изменения данных, повторное нажатие и Назад закрывают детализацию") {
+            ui.onNodeWithTag("amount").assertDoesNotExist(); waitFor(trash, 0)
+            tapRing(); see("По категориям"); chooseGroup("Досуг"); see("Театр")
+            icon("Меню аналитики"); see("Архив")
+            systemBack(); absent("Архив"); see("Театр")
+            systemBack(); see("По категориям")
+        }
+    }
+
+    @Test fun Восемь_подписей_в_двух_темах() {
+        Дано("длинные названия, узкий экран, крупный шрифт") {
+            repeat(8) { buy("Товар $it", "10", ids = setOf(category("Очень длинное название $it"))) }
+            buy("Сок", "10")
+        }
+        Когда("сужаю экран") {
+            ui.runOnIdle { inset = 90; large = true }
+            openAnalytics()
+        }
+        Тогда("восемь подписей без пересечений") {
+            for (dark in listOf(false, true)) {
+                ui.runOnIdle { night = dark }
+                val labels = ui.onAllNodes(hasAnyAncestor(hasTestTag("chart")) and hasClickAction())
+                    .fetchSemanticsNodes()
+                assertEquals(8, labels.size)
+                val rectangles = labels.map {
+                    androidx.compose.ui.geometry.Rect(it.positionInRoot,
+                        androidx.compose.ui.geometry.Size(it.size.width.toFloat(), it.size.height.toFloat()))
+                }
+                for ((i, a) in rectangles.withIndex()) for (b in rectangles.take(i)) {
+                    assertFalse(a.overlaps(b))
+                }
+            }
+        }
+    }
+
+    @Test fun Округление_долей() {
+        Дано("три равные суммы") {
+            for (name in listOf("Овощи", "Фрукты", "Хлеб")) buy(name, "0,01", ids = setOf(category(name)))
+        }
+        Когда("открываю июль") { openAnalytics() }
+        Тогда("три копейки и три равные доли без коррекции последней строки") {
+            total("0,03")
+            for (name in listOf("Овощи", "Фрукты", "Хлеб")) row(name, "0,01", "33,3%")
+        }
+    }
+
+    @Test fun Большая_история() {
+        Дано("пять тысяч дней по рублю") {
+            db.withTransaction {
+                repeat(5000) { i ->
+                    db.dao().insertExpense(ExpenseRow(UUID.randomUUID().toString(), "Чай", "чай", 100,
+                        july.minusDays(i.toLong()).toEpochDay(), 0, 0, i + 1L, 0))
+                }
+            }
+        }
+        Когда("открываю всю историю") { openAnalytics(); click("Всё время") }
+        Тогда("полный итог, затем только июль, затем снова всё") {
+            total("5 000"); click("Месяц"); total("3"); click("Всё время"); total("5 000")
+        }
+    }
+
+    private fun openCategories() {
+        openDrawer()
         click("Категории")
+        absent("Архив")
+    }
+
+    private fun newCategory(name: String) {
+        openCategories()
         icon("Добавить")
         input("category-name", name)
     }
@@ -1083,7 +1383,7 @@ class NotebookTest {
 
     @Test fun Открытие_категории_после_обновления() {
         Дано("зелёная Еда без значка") { category("Еда") }
-        Когда("открыта строка справочника") { click("Категории"); click("Еда") }
+        Когда("открыта строка справочника") { openCategories(); click("Еда") }
         Тогда("исходный вид, изменение только в черновике") {
             preview("GREEN")
             ui.onNodeWithTag("category-name").assertTextContains("Еда")
@@ -1135,9 +1435,9 @@ class NotebookTest {
             repeat(2) { buy("Латте", "100", ids = ids) }
         }
         Когда("выбраны чашка и розовый цвет") {
-            click("Категории"); click("Кофе"); pickCup()
+            openCategories(); click("Кофе"); pickCup()
             icon("Добавить цвет"); saveColor("#FFB4A2")
-            click("Сохранить"); waitFor(hasTestTag("category-name"), 0); click("Расходы")
+            click("Сохранить"); waitFor(hasTestTag("category-name"), 0); back()
         }
         Тогда("суммы и связи сохранены, метки и подсказка обновлены") {
             amount("200")
@@ -1149,8 +1449,8 @@ class NotebookTest {
             icon("Закрыть")
         }
         Когда("снята иконка") {
-            click("Категории"); click("Кофе"); click("Без иконки")
-            click("Сохранить"); waitFor(hasTestTag("category-name"), 0); click("Расходы")
+            openCategories(); click("Кофе"); click("Без иконки")
+            click("Сохранить"); waitFor(hasTestTag("category-name"), 0); back()
         }
         Тогда("остался цвет и имя") {
             waitFor(hasTestTag("label-#FFB4A2-false") and hasText("Кофе"), 2)
@@ -1194,7 +1494,7 @@ class NotebookTest {
     @Test fun Ошибка_и_отмена_выбора_цвета() {
         Дано("синий Дом") { category("Дом", CategoryColor.BLUE) }
         Когда("введён неверный код") {
-            click("Категории"); click("Дом"); icon("Добавить цвет"); input("hex", "#12ZZ")
+            openCategories(); click("Дом"); icon("Добавить цвет"); input("hex", "#12ZZ")
         }
         Тогда("ошибка блокирует сохранение, назад оставляет синий") {
             see("Введите цвет в формате #RRGGBB")
@@ -1257,7 +1557,7 @@ class NotebookTest {
             categories.save(null, "Кофе", Rgb(0))
         }
         Когда("провожу по ленте от крестика, затем касаюсь центра другого образца") {
-            click("Категории"); click("Кофе")
+            openCategories(); click("Кофе")
             waitFor(hasTestTag("remove-#000002"))
             val list = ui.onNodeWithTag("samples")
             list.performScrollTo()
@@ -1298,7 +1598,7 @@ class NotebookTest {
             for (name in listOf("Кофе", "Кафе")) categories.save(null, name, pink)
         }
         Когда("после повторного открытия нажимаю крестик доступного диктору образца") {
-            click("Категории"); click("Кофе"); icon("Закрыть")
+            openCategories(); click("Кофе"); icon("Закрыть")
             waitFor(hasTestTag("category-name"), 0)
             click("Кофе")
             waitFor(hasContentDescription(pink.name))
@@ -1317,7 +1617,7 @@ class NotebookTest {
             restart()
         }
         Тогда("образца нет, цвета обеих категорий сохранены") {
-            click("Категории")
+            openCategories()
             waitFor(hasTestTag("swatch-#FFB4A2"), 2)
             click("Кафе"); preview(pink.name)
             waitFor(hasContentDescription(pink.name), 0)
@@ -1417,7 +1717,7 @@ class NotebookTest {
             waitFor(hasText("Еда"))
             ui.onNodeWithText("Еда").assertIsSelected()
             icon("Закрыть")
-            click("Категории")
+            openCategories()
             see("Еда")
         }
     }
@@ -1439,7 +1739,7 @@ class NotebookTest {
             waitFor(hasTestTag("amount"), 0)
             absent("Дом")
             see("Еда")
-            click("Категории")
+            openCategories()
             see("Дом")
         }
     }
@@ -1471,7 +1771,7 @@ class NotebookTest {
     @Test fun Дубликат_другого_цвета() {
         Дано("Еда и Дом") { category("Еда"); category("Дом") }
         Когда("создаётся красный дубликат и переименовывается Дом") {
-            click("Категории")
+            openCategories()
             icon("Добавить")
             input("category-name", " еДА ")
             icon("Красный")
@@ -1487,7 +1787,7 @@ class NotebookTest {
         Тогда("обе исходные категории доступны") {
             see("Еда")
             see("Дом")
-            click("Расходы")
+            back()
             newExpense("Хлеб", "55")
             formClick("Еда")
         }
@@ -1496,7 +1796,7 @@ class NotebookTest {
     @Test fun Пустая_категория() {
         Дано("справочник пуст")
         Когда("введены пробелы") {
-            click("Категории")
+            openCategories()
             icon("Добавить")
             input("category-name", "   ")
             click("Добавить")
@@ -1515,7 +1815,7 @@ class NotebookTest {
             buy("Сок", "70", ids = setOf(home))
         }
         Когда("запрошено удаление") {
-            click("Категории")
+            openCategories()
             click("Дом")
             click("Удалить категорию")
         }
@@ -1523,14 +1823,14 @@ class NotebookTest {
             see("Связанных расходов: 2. Расходы сохранятся.")
             click("Отмена")
             icon("Закрыть")
-            click("Расходы")
+            back()
             see("Дом", 2)
-            click("Категории")
+            openCategories()
             click("Дом")
             click("Удалить категорию")
             click("Удалить")
             waitFor(hasTestTag("category-name"), 0)
-            click("Расходы")
+            back()
             see("Еда")
             absent("Дом")
             see("Сок")
@@ -1623,13 +1923,13 @@ class NotebookTest {
             buy("Билеты", "2", ids = ids)
         }
         Когда("выбран зелёный Транспорт") {
-            click("Категории")
+            openCategories()
             click("Путь")
             input("category-name", "Транспорт")
             icon("Зелёный")
             click("Сохранить")
             waitFor(hasTestTag("category-name"), 0)
-            click("Расходы")
+            back()
         }
         Тогда("обе строки и подсказки обновились") {
             waitFor(hasTestTag("label-GREEN-false") and hasText("Транспорт"), 2)
@@ -1643,7 +1943,7 @@ class NotebookTest {
     @Test fun Повторное_использование_имени_категории() {
         Дано("Дом у Лампы") { buy("Лампа", "10", ids = setOf(category("Дом"))) }
         Когда("Дом удалён и создан заново") {
-            click("Категории")
+            openCategories()
             click("Дом")
             click("Удалить категорию")
             click("Удалить")
@@ -1655,7 +1955,7 @@ class NotebookTest {
         }
         Тогда("одна новая категория без старых связей") {
             see("Дом")
-            click("Расходы")
+            back()
             see("Лампа")
             absent("Дом")
             newExpense("Лам", "1")
@@ -1831,7 +2131,8 @@ class NotebookTest {
             assertTrue(icon.fetchSemanticsNode().boundsInRoot.right < position("Потрачено").left)
             see("Архив")
             see("Импорт и экспорт")
-            assertTrue(position("Архив").bottom < position("Импорт и экспорт").top)
+            assertTrue(position("Категории").bottom <= position("Импорт и экспорт").top)
+            assertTrue(position("Импорт и экспорт").bottom <= position("Архив").top)
         }
     }
 
@@ -1866,7 +2167,7 @@ class NotebookTest {
             }
             Когда("экспорт и возврат") { click("Экспорт"); see("Все расходы"); back() }
             Тогда("журнал за май с нижним меню") {
-                see("Май 2025"); see("Расходы"); see("Категории"); absent("Архив")
+                see("Май 2025"); see("Расходы"); see("Аналитика"); absent("Архив")
             }
         }
     }
@@ -1900,7 +2201,7 @@ class NotebookTest {
         Дано("август 2025") { today(july.plusMonths(1)) }
         Когда("выбран июль и открыт архив") { icon("Предыдущий месяц"); archive() }
         Тогда("архив пуст, возврат к июлю") {
-            see("Архив пуст"); back(); see("Июль 2025"); see("Расходы"); see("Категории"); absent("Архив")
+            see("Архив пуст"); back(); see("Июль 2025"); see("Расходы"); see("Аналитика"); absent("Архив")
         }
     }
 

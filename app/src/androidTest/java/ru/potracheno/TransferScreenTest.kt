@@ -32,6 +32,7 @@ class TransferScreenTest : Documents, ActivityResultRegistryOwner {
     private lateinit var db: JournalDatabase
     private lateinit var journalModel: JournalModel
     private lateinit var categoriesModel: CategoriesModel
+    private lateinit var analytics: AnalyticsViewModel
     private lateinit var model: TransferModel
     private val store get() = RoomTransfer(db)
     private val input = linkedMapOf<String, String>()
@@ -78,6 +79,7 @@ class TransferScreenTest : Documents, ActivityResultRegistryOwner {
 
     @Before fun init() {
         db = Room.inMemoryDatabaseBuilder(ui.activity, JournalDatabase::class.java).build()
+        analytics = AnalyticsViewModel(ObserveSpending(RoomExpenses(db), RoomCategories(db)), expenses)
         journalModel = JournalModel(expenses).apply { select(YearMonth.of(2025, 7)) }
         categoriesModel = CategoriesModel(ManageCategories(RoomCategories(db), clock))
         val service = TransferExpenses(store, this, clock)
@@ -92,6 +94,7 @@ class TransferScreenTest : Documents, ActivityResultRegistryOwner {
     @After fun finish() {
         journalModel.viewModelScope.cancel()
         categoriesModel.viewModelScope.cancel()
+        analytics.viewModelScope.cancel()
         model.viewModelScope.cancel()
         db.close()
     }
@@ -108,7 +111,7 @@ class TransferScreenTest : Documents, ActivityResultRegistryOwner {
         setup()
         ui.setContent {
             CompositionLocalProvider(LocalActivityResultRegistryOwner provides this@TransferScreenTest) {
-                Notebook(journalModel, categoriesModel, model)
+                Notebook(journalModel, categoriesModel, model, analytics)
             }
         }
         openTransfer()
@@ -507,5 +510,3 @@ class TransferScreenTest : Documents, ActivityResultRegistryOwner {
         Тогда("июль без уведомления") { returned() }
     }
 }
-
-

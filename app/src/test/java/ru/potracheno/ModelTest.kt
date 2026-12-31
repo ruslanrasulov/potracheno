@@ -1,6 +1,7 @@
 package ru.potracheno
 
 import androidx.compose.ui.graphics.luminance
+import ru.potracheno.adapter.`in`.AnalyticsViewModel
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.test.*
@@ -120,6 +121,35 @@ class ModelTest {
         advanceTimeBy(200)
         assertNull(model.filterDraft.value)
         assertEquals(model.archiveRequest.value, model.archive.value!!.first)
+    }
+
+    @Test fun sessionAndLatestPeriod() = runTest(dispatcher) {
+        val expense = Expense(ExpenseId(), "Чай", Money(100), day, emptySet(), Instant.EPOCH, Instant.EPOCH)
+        val rows = MutableStateFlow(listOf(expense))
+        val port = Analytics { period -> rows.map {
+            Spending(if (period.scale == Scale.YEAR) it else emptyList(), emptyList())
+        } }
+        val model = AnalyticsViewModel(port, service)
+        backgroundScope.launch { model.page.collect() }
+        val july = YearMonth.from(day)
+        model.enter(july)
+        assertEquals(day, model.period.value!!.anchor)
+        model.change(ExpensePeriod(Scale.WEEK, day))
+        runCurrent()
+        val year = ExpensePeriod(Scale.YEAR, day)
+        model.change(year)
+        model.change(null)
+        model.enter(july.plusMonths(1))
+        assertEquals(year, model.page.filterNotNull().first { it.period == year }.period)
+        model.select(GroupKey.Untagged)
+        model.page.filterNotNull().first { it.details != null }
+        rows.value = emptyList()
+        assertNull(model.page.filterNotNull().first { it.spending.groups.isEmpty() }.selection)
+        rows.value = listOf(expense)
+        assertNull(model.page.filterNotNull().first { it.spending.groups.isNotEmpty() }.selection)
+        val next = AnalyticsViewModel(port, service)
+        next.enter(july.plusMonths(1))
+        assertEquals(day.plusMonths(1).withDayOfMonth(1), next.period.value!!.start)
     }
 
     @Test fun paletteAndAmounts() {

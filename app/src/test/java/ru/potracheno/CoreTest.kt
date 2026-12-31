@@ -55,7 +55,7 @@ class CoreTest {
     }
     private val expenses = ManageExpenses(store, clock) { zone }
     private val palette = linkedSetOf<Rgb>()
-    private val categories = ManageCategories(object : CategoryStore {
+    private val categoryStore = object : CategoryStore {
         override fun samples() = flowOf(palette.toList())
         override suspend fun addSample(color: Rgb) { check(!fail); palette.add(color) }
         override suspend fun removeSample(color: Rgb) { check(!fail); palette.remove(color) }
@@ -72,7 +72,100 @@ class CoreTest {
             assertEquals(now, at)
             directory.remove(id)
         }
-    }, clock)
+    }
+
+    private val categories = ManageCategories(categoryStore, clock)
+
+    @Test fun periods() {
+        val first = LocalDate.of(1, 1, 1)
+        val last = LocalDate.of(9999, 12, 31)
+        for (scale in Scale.entries) {
+            val a = ExpensePeriod(scale, first)
+            val b = ExpensePeriod(scale, last)
+            assertEquals(first, a.start)
+            assertEquals(last.plusDays(1), b.endExclusive)
+            assertNull(a.shift(false))
+            assertNull(b.shift(true))
+        }
+        assertThrows(IllegalArgumentException::class.java) { ExpensePeriod(Scale.ALL, last.plusDays(1)) }
+        assertThrows(IllegalArgumentException::class.java) { ExpensePeriod(Scale.RANGE, last, last.plusDays(1)) }
+        val week = ExpensePeriod(Scale.WEEK, LocalDate.of(2026, 1, 1))
+        val monday = LocalDate.of(2025, 12, 29)
+        assertEquals(monday, week.start)
+        assertEquals(monday.plusDays(7), week.endExclusive)
+        assertEquals(monday, ExpensePeriod(Scale.WEEK, monday.plusDays(6)).start)
+        assertEquals(monday, ExpensePeriod(Scale.WEEK, monday).start)
+        assertEquals(week, week.shift(true)!!.shift(false))
+        val month = YearMonth.from(day)
+        assertEquals(day, ExpensePeriod.initial(month, day).anchor)
+        assertEquals(month.atDay(1), ExpensePeriod.initial(month, first).anchor)
+        assertEquals(day.plusDays(1), ExpensePeriod.initial(month, day).endExclusive)
+        assertEquals(day.plusMonths(1), ExpensePeriod(Scale.MONTH, day).shift(true)!!.anchor)
+        assertEquals(day.minusYears(1), ExpensePeriod(Scale.YEAR, day).shift(false)!!.anchor)
+        assertEquals(day.plusDays(1), ExpensePeriod(Scale.RANGE, day).endExclusive)
+        assertNull(ExpensePeriod(Scale.RANGE, day).shift(true))
+        assertThrows(IllegalArgumentException::class.java) { ExpensePeriod(Scale.RANGE, day, first) }
+        assertThrows(IllegalArgumentException::class.java) { ExpensePeriod(Scale.ALL, first.minusDays(1)) }
+    }
+
+    @Test fun sharesAndSectors() {
+        val tags = (1..8).map { Category(CategoryId(), when (it) {
+            1 -> "Без категории"
+            2 -> "Прочее"
+            else -> "Тема $it"
+        }, CategoryColor.BLUE) }
+        fun purchase(amount: Long, vararg labels: Category) = Expense(ExpenseId(), "Чай", Money(amount), day,
+            labels.map { it.id }.toSet(), now, now)
+        val plain = purchase(1)
+        val one = purchase(1, tags.first())
+        val many = purchase(Long.MAX_VALUE, *tags.toTypedArray()).copy(dayPosition = 1)
+        val page = Spending(listOf(many, many, one, plain), tags)
+        val max = Long.MAX_VALUE.toBigInteger()
+        assertEquals(max + 2.toBigInteger(), page.total)
+        assertEquals(max * 8.toBigInteger() + 2.toBigInteger(), page.denominator)
+        assertEquals(listOf(one, many), page.groups.first().details().days.single().entries)
+        assertEquals(8, page.sectors.map { it.key }.distinct().size)
+        assertEquals(listOf("Тема 7", "Тема 8"), page.other.map { it.name })
+        assertEquals("25%", page.sectors.single { it.key == GroupKey.Other }.share.percent)
+        assertEquals("12,5%", page.sector(page.other.first()).share.percent)
+        assertEquals(2, page.sectors.count { it.name == "Прочее" })
+        val equal = Spending(listOf(plain, one), tags)
+        assertEquals(GroupKey.Untagged, equal.groups.first().key)
+        assertEquals(GroupKey.Untagged, Spending(listOf(one, plain), tags).groups.first().key)
+        for (count in 6..7) {
+            val summary = Spending(listOf(many, plain), tags.take(count))
+            assertEquals(count + 1, summary.sectors.size)
+            assertEquals(count - 6, summary.other.size)
+        }
+        assertTrue(Spending(emptyList(), tags).sectors.isEmpty())
+        assertEquals("33,3%", Share(1.toBigInteger(), 3.toBigInteger()).percent)
+        assertEquals("6,3%", Share(1.toBigInteger(), 16.toBigInteger()).percent)
+    }
+
+    @Test fun analyticsUpdates() = runBlocking {
+        val tag = Category(CategoryId(), "Еда", Rgb(1))
+        val labels = MutableStateFlow(listOf(tag))
+        val tea = Expense(ExpenseId(), "Чай", Money(101), day, setOf(tag.id), now, now)
+        val data = MutableStateFlow(listOf(tea))
+        val scenario = ObserveSpending(object : ExpenseStore by store {
+            override fun between(start: LocalDate, endExclusive: LocalDate): Flow<List<Expense>> {
+                assertEquals(day, start)
+                assertEquals(day.plusDays(1), endExclusive)
+                return data
+            }
+        }, object : CategoryStore by categoryStore {
+            override fun observe() = labels
+        })
+        scenario.observe(ExpensePeriod(Scale.RANGE, day)).take(4).withIndex().collect { (step, page) ->
+            val group = page.groups.single()
+            when (step) {
+                0 -> { assertEquals(tag, group.category); labels.value = listOf(tag.copy(color = Rgb(2))) }
+                1 -> { assertEquals(Rgb(2), group.category!!.color); data.value = listOf(tea.copy(categories = emptySet())) }
+                2 -> { assertNull(group.category); data.value = listOf(tea.copy(id = ExpenseId(), money = Money(50))) }
+                3 -> assertEquals(50.toBigInteger(), page.total)
+            }
+        }
+    }
 
     @Test fun categoryAppearance() = runBlocking {
         assertEquals(12, CategoryColor.entries.size)
@@ -270,4 +363,3 @@ class CoreTest {
         assertTrue(expenses.search("ав").first().isEmpty())
     }
 }
-

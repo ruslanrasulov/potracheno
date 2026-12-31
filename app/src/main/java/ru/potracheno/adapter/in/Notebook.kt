@@ -11,7 +11,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Star
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material.icons.automirrored.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -34,16 +35,17 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private val russian = Locale.forLanguageTag("ru")
-private val monthFormat = DateTimeFormatter.ofPattern("LLLL uuuu", russian)
-private val dayFormat = DateTimeFormatter.ofPattern("d MMMM", russian)
+internal val monthFormat = DateTimeFormatter.ofPattern("LLLL uuuu", russian)
+internal val dayFormat = DateTimeFormatter.ofPattern("d MMMM", russian)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Notebook(model: JournalModel, categories: CategoriesModel, transfer: TransferModel) {
+fun Notebook(model: JournalModel, categories: CategoriesModel, transfer: TransferModel, analytics: AnalyticsViewModel) {
     val directory by categories.directory.collectAsStateWithLifecycle()
     val expense by model.form.collectAsStateWithLifecycle()
     val category by categories.form.collectAsStateWithLifecycle()
-    var inCategories by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var inAnalytics by rememberSaveable { mutableStateOf(false) }
+    var inCategories by rememberSaveable { mutableStateOf(false) }
     val dark = isSystemInDarkTheme()
     val scheme = if (dark) darkColorScheme(primary = Color(0xff84d8be), primaryContainer = Color(0xff00513f),
         secondaryContainer = Color(0xff304c44), background = Color(0xff111816), surface = Color(0xff111816))
@@ -64,16 +66,23 @@ fun Notebook(model: JournalModel, categories: CategoriesModel, transfer: Transfe
                 }
             }
         }
-        var archive by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-        var exchange by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-        JournalDrawer(!exchange && !archive && !inCategories, { archive = true }, { host.currentSnackbarData?.dismiss(); exchange = true }) { openDrawer ->
+        var archive by rememberSaveable { mutableStateOf(false) }
+        var exchange by rememberSaveable { mutableStateOf(false) }
+        JournalDrawer(!exchange && !archive && !inCategories, { inCategories = true }, { archive = true }, { host.currentSnackbarData?.dismiss(); exchange = true }) { openDrawer, drawerVisible ->
             Scaffold(
+                floatingActionButton = {
+                    if (inCategories) FloatingActionButton({ categories.open() }, shape = CircleShape,
+                        containerColor = scheme.primary, contentColor = scheme.onPrimary) {
+                        Icon(Icons.Default.Add, "Добавить")
+                    }
+                },
                 snackbarHost = { SnackbarHost(host) },
                 bottomBar = {
-                    if (!archive && !exchange) Box(Modifier.fillMaxWidth()) {
+                    if (!archive && !exchange && !inCategories) Box(Modifier.fillMaxWidth()) {
                         val surface = if (dark) Color(0xff202c28) else Color.White
                         NavigationBar(
-                            Modifier.padding(top = 22.dp).testTag("panel").drawBehind {
+                            Modifier.padding(top = if (inAnalytics) 0.dp else 22.dp).testTag("panel").drawBehind {
+                                if (inAnalytics) return@drawBehind drawRect(surface)
                                 val x = center.x
                                 val r = 36.dp.toPx()
                                 drawPath(Path().apply {
@@ -88,14 +97,16 @@ fun Notebook(model: JournalModel, categories: CategoriesModel, transfer: Transfe
                                 }, surface)
                             }, containerColor = Color.Transparent, tonalElevation = 0.dp
                         ) {
-                            NavigationBarItem(!inCategories, { inCategories = false },
+                            NavigationBarItem(!inAnalytics, { inAnalytics = false },
                                 { Icon(Icons.AutoMirrored.Filled.List, null) }, label = { Text("Расходы") })
-                            Spacer(Modifier.width(72.dp))
-                            NavigationBarItem(inCategories, { inCategories = true },
-                                { Icon(Icons.Default.Star, null) }, label = { Text("Категории") })
+                            if (!inAnalytics) Spacer(Modifier.width(72.dp))
+                            NavigationBarItem(inAnalytics, {
+                                analytics.enter(model.month.value)
+                                inAnalytics = true
+                            }, { RingIcon() }, label = { Text("Аналитика") })
                         }
-                        FloatingActionButton(
-                            onClick = { if (inCategories) categories.open() else model.open() },
+                        if (!inAnalytics) FloatingActionButton(
+                            onClick = { model.open() },
                             modifier = Modifier.align(Alignment.TopCenter).size(60.dp).testTag("add"),
                             shape = CircleShape, containerColor = scheme.primary, contentColor = scheme.onPrimary
                         ) { Icon(Icons.Default.Add, "Добавить") }
@@ -104,6 +115,7 @@ fun Notebook(model: JournalModel, categories: CategoriesModel, transfer: Transfe
             ) { padding ->
                 Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
                     if (exchange) TransferScreen(transfer) { success ->
+                        inAnalytics = false
                         exchange = false
                         if (success != null) scope.launch {
                             host.currentSnackbarData?.dismiss()
@@ -112,9 +124,15 @@ fun Notebook(model: JournalModel, categories: CategoriesModel, transfer: Transfe
                     }
                     else if (archive) ArchiveScreen(model, directory) { archive = false }
                     else if (inCategories) {
-                        Text("Категории", Modifier.padding(vertical = 20.dp), style = MaterialTheme.typography.headlineMedium)
+                        BackHandler { inCategories = false }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton({ inCategories = false }, enabled = category == null) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, if (category == null) "Назад" else null)
+                            }
+                            Text("Категории", Modifier.padding(vertical = 14.dp), style = MaterialTheme.typography.headlineMedium)
+                        }
                         if (directory.isEmpty()) Empty("Создайте первую категорию")
-                        LazyColumn(contentPadding = PaddingValues(bottom = 20.dp)) {
+                        LazyColumn(contentPadding = PaddingValues(bottom = 90.dp)) {
                             items(directory, key = { it.id.value.toString() }) {
                                 Row(Modifier.fillMaxWidth().clickable { categories.open(it) }.padding(vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -126,6 +144,9 @@ fun Notebook(model: JournalModel, categories: CategoriesModel, transfer: Transfe
                                 HorizontalDivider()
                             }
                         }
+                    } else if (inAnalytics) {
+                        LaunchedEffect(analytics) { analytics.enter(model.month.value) }
+                        AnalyticsScreen(analytics, openDrawer, drawerVisible)
                     } else JournalScreen(model, directory.associateBy { it.id }, openDrawer)
                 }
             }
@@ -250,7 +271,7 @@ private fun JournalScreen(model: JournalModel, categories: Map<CategoryId, Categ
 }
 
 @Composable
-private fun MonthChoice(month: YearMonth, close: () -> Unit, select: (YearMonth?) -> Unit) {
+internal fun MonthChoice(month: YearMonth, close: () -> Unit, select: (YearMonth?) -> Unit) {
     var year by remember { mutableIntStateOf(month.year) }
     AlertDialog(onDismissRequest = close, confirmButton = {
         TextButton({ select(null) }) { Text("Текущий месяц") }

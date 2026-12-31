@@ -19,13 +19,13 @@ import kotlinx.coroutines.launch
 import ru.potracheno.R
 
 @Composable
-internal fun JournalDrawer(enabled: Boolean, archive: () -> Unit, transfer: () -> Unit,
-    content: @Composable (() -> Unit) -> Unit) {
+internal fun JournalDrawer(enabled: Boolean, categories: () -> Unit, archive: () -> Unit, transfer: () -> Unit,
+    content: @Composable (() -> Unit, Boolean) -> Unit) {
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val open: () -> Unit = { scope.launch { drawer.open() } }
     val visible = drawer.isOpen || drawer.isAnimationRunning
-    BackHandler(visible) { scope.launch { drawer.close() } }
+
 
     ModalNavigationDrawer(
         drawerState = drawer,
@@ -47,16 +47,22 @@ internal fun JournalDrawer(enabled: Boolean, archive: () -> Unit, transfer: () -
                     }
                     HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                     NavigationDrawerItem(
-                        label = { Text("Архив") },
-                        icon = { Icon(painterResource(R.drawable.ic_archive), null) },
+                        label = { Text("Категории") },
+                        icon = { Text("☷", style = MaterialTheme.typography.titleLarge) },
                         selected = false,
-                        onClick = { scope.launch { drawer.close(); archive() } }
+                        onClick = { scope.launch { drawer.close(); categories() } }
                     )
                     NavigationDrawerItem(
                         label = { Text("Импорт и экспорт") },
                         icon = { Text("⇅", style = MaterialTheme.typography.titleLarge) },
                         selected = false,
                         onClick = { scope.launch { drawer.close(); transfer() } }
+                    )
+                    NavigationDrawerItem(
+                        label = { Text("Архив") },
+                        icon = { Icon(painterResource(R.drawable.ic_archive), null) },
+                        selected = false,
+                        onClick = { scope.launch { drawer.close(); archive() } }
                     )
                 }
             }
@@ -77,6 +83,7 @@ internal fun JournalDrawer(enabled: Boolean, archive: () -> Unit, transfer: () -
                 }
                 if (finished && x - down.position.x >= 40.dp.toPx()) open()
             }
-        }) { content(open) }
+        }) { content(open, visible) }
+        BackHandler(visible) { scope.launch { drawer.close() } }
     }
 }
